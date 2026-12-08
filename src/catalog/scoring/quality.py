@@ -17,6 +17,11 @@ class RepoSignals:
     license_spdx: str = ""
     has_releases: bool = False
     has_ci: bool = False
+    has_tests: bool = False
+    has_manifest: bool = False
+    total_commits: int = 0
+    disk_usage_kb: int = 0
+    created_at: str = ""
     is_fork: bool = False
     commits_ahead: int = 0
     pushed_at: str = ""
@@ -62,9 +67,9 @@ def compute_quality_score(signals: RepoSignals) -> ScoreResult:
     breakdown: dict[str, float] = {}
 
     if readme_len >= 500:
-        breakdown["readme_base"] = 20.0
+        breakdown["readme_base"] = 15.0
     else:
-        breakdown["readme_base"] = 10.0
+        breakdown["readme_base"] = 8.0
 
     has_headings = "#" in signals.readme_text
     if readme_len >= 2000 and has_headings:
@@ -77,7 +82,7 @@ def compute_quality_score(signals: RepoSignals) -> ScoreResult:
         breakdown["topics"] = 10.0
 
     if signals.license_spdx and signals.license_spdx.upper() != "NOASSERTION":
-        breakdown["license"] = 15.0
+        breakdown["license"] = 10.0
 
     if signals.has_releases:
         breakdown["releases"] = 15.0
@@ -85,13 +90,35 @@ def compute_quality_score(signals: RepoSignals) -> ScoreResult:
     if signals.has_ci:
         breakdown["ci_workflows"] = 10.0
 
+    if signals.has_tests:
+        breakdown["tests"] = 10.0
+
+    if signals.has_manifest:
+        breakdown["build_manifest"] = 5.0
+
+    if signals.total_commits >= 30:
+        breakdown["commit_depth"] = 10.0
+    elif signals.total_commits >= 10:
+        breakdown["commit_depth"] = 5.0
+
+    created_dt = _parse_iso(signals.created_at)
+    if created_dt and pushed_dt and (pushed_dt - created_dt >= timedelta(days=14)):
+        breakdown["longevity"] = 5.0
+
     if signals.is_fork and signals.commits_ahead >= 3:
         breakdown["living_fork_divergence"] = 10.0
 
     if upstream_abandoned:
         breakdown["upstream_abandoned_bonus"] = 10.0
 
-    total = min(100.0, sum(breakdown.values()))
+    if (
+        0 < signals.disk_usage_kb <= 15
+        and signals.total_commits <= 2
+        and not signals.has_releases
+    ):
+        breakdown["tiny_wrapper_penalty"] = -15.0
+
+    total = max(0.0, min(100.0, sum(breakdown.values())))
     return ScoreResult(
         score=round(total, 1),
         breakdown=breakdown,

@@ -64,8 +64,19 @@ _REPO_FIELDS = """
     isFork
     stargazerCount
     forkCount
+    createdAt
     pushedAt
-    defaultBranchRef { name }
+    diskUsage
+    issues(states: OPEN) { totalCount }
+    pullRequests(states: OPEN) { totalCount }
+    defaultBranchRef {
+      name
+      target {
+        ... on Commit {
+          history(first: 1) { totalCount }
+        }
+      }
+    }
     parent {
       nameWithOwner
       pushedAt
@@ -91,6 +102,11 @@ _REPO_FIELDS = """
     }
     contributingMd: object(expression: "HEAD:CONTRIBUTING.md") {
       ... on Blob { text }
+    }
+    rootTree: object(expression: "HEAD:") {
+      ... on Tree {
+        entries { name type }
+      }
     }
     workflows: object(expression: "HEAD:.github/workflows") { id }
 """
@@ -152,6 +168,42 @@ def node_to_record(node: dict[str, Any], commits_ahead: int = 0) -> RepositoryRe
     license_info = node.get("licenseInfo") or {}
     lang_info = node.get("primaryLanguage") or {}
 
+    root_entries = ((node.get("rootTree") or {}).get("entries") or [])
+    entry_names = {e["name"].lower() for e in root_entries if e and e.get("name")}
+    has_tests = bool(
+        entry_names
+        & {"tests", "test", "spec", "specs", "__tests__", "pytest.ini", "vitest.config.ts"}
+    )
+    has_manifest = bool(
+        entry_names
+        & {
+            "pyproject.toml",
+            "setup.py",
+            "package.json",
+            "cargo.toml",
+            "go.mod",
+            "build.gradle",
+            "build.gradle.kts",
+            "pom.xml",
+            "cmakelists.txt",
+            "makefile",
+            "dockerfile",
+            "pubspec.yaml",
+            "composer.json",
+            "gemfile",
+        }
+    )
+    total_commits = int(
+        (((node.get("defaultBranchRef") or {}).get("target") or {}).get("history") or {}).get(
+            "totalCount"
+        )
+        or 0
+    )
+    disk_usage_kb = int(node.get("diskUsage") or 0)
+    open_issues = int((node.get("issues") or {}).get("totalCount") or 0)
+    open_prs = int((node.get("pullRequests") or {}).get("totalCount") or 0)
+    created_at = node.get("createdAt") or ""
+
     signals = RepoSignals(
         is_archived=bool(node.get("isArchived")),
         is_disabled=bool(node.get("isDisabled")),
@@ -161,6 +213,11 @@ def node_to_record(node: dict[str, Any], commits_ahead: int = 0) -> RepositoryRe
         license_spdx=license_info.get("spdxId") or "",
         has_releases=has_releases,
         has_ci=bool(node.get("workflows")),
+        has_tests=has_tests,
+        has_manifest=has_manifest,
+        total_commits=total_commits,
+        disk_usage_kb=disk_usage_kb,
+        created_at=created_at,
         is_fork=bool(node.get("isFork")),
         commits_ahead=commits_ahead,
         pushed_at=node.get("pushedAt") or "",
@@ -190,6 +247,13 @@ def node_to_record(node: dict[str, Any], commits_ahead: int = 0) -> RepositoryRe
         has_releases=has_releases,
         latest_release_tag=latest_tag,
         has_ci=signals.has_ci,
+        has_tests=has_tests,
+        has_manifest=has_manifest,
+        total_commits=total_commits,
+        disk_usage_kb=disk_usage_kb,
+        open_issues=open_issues,
+        open_prs=open_prs,
+        created_at=created_at,
         topics=topics,
         score_breakdown=score_res.breakdown,
         quality_score=score_res.score,

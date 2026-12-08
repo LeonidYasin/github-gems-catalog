@@ -35,6 +35,10 @@
     {% if repo.license_spdx %}<span class="badge">{{ t.detail_license }}: {{ repo.license_spdx }}</span>{% endif %}
     {% if repo.has_releases %}<span class="badge badge-good">{{ t.badge_release }} {{ repo.latest_release_tag }}</span>{% endif %}
     {% if repo.has_ci %}<span class="badge">{{ t.badge_ci }}</span>{% endif %}
+    {% if repo.has_tests %}<span class="badge badge-good">Tests</span>{% endif %}
+    {% if repo.has_manifest %}<span class="badge">Build Manifest</span>{% endif %}
+    {% if repo.total_commits %}<span class="badge">{{ repo.total_commits }} commits</span>{% endif %}
+    {% if repo.disk_usage_kb %}<span class="badge">{{ repo.disk_usage_kb }} KB</span>{% endif %}
     <span class="badge">{{ t.detail_pushed }}: {{ repo.pushed_at[:10] }}</span>
   </div>
 

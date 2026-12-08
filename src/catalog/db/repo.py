@@ -38,6 +38,13 @@ class RepositoryRecord:
     has_releases: bool = False
     latest_release_tag: str = ""
     has_ci: bool = False
+    has_tests: bool = False
+    has_manifest: bool = False
+    total_commits: int = 0
+    disk_usage_kb: int = 0
+    open_issues: int = 0
+    open_prs: int = 0
+    created_at: str = ""
     topics: list[str] | None = None
     score_breakdown: dict[str, float] | None = None
     quality_score: float = 0.0
@@ -68,6 +75,13 @@ class RepositoryRecord:
             "has_releases": int(self.has_releases),
             "latest_release_tag": self.latest_release_tag or "",
             "has_ci": int(self.has_ci),
+            "has_tests": int(self.has_tests),
+            "has_manifest": int(self.has_manifest),
+            "total_commits": int(self.total_commits),
+            "disk_usage_kb": int(self.disk_usage_kb),
+            "open_issues": int(self.open_issues),
+            "open_prs": int(self.open_prs),
+            "created_at": self.created_at or "",
             "topics_json": json.dumps(self.topics or [], ensure_ascii=False),
             "score_breakdown_json": json.dumps(self.score_breakdown or {}, ensure_ascii=False),
             "quality_score": float(self.quality_score),
@@ -82,6 +96,8 @@ def _row_to_dict(row: aiosqlite.Row) -> dict[str, Any]:
     d["upstream_abandoned"] = bool(d["upstream_abandoned"])
     d["has_releases"] = bool(d["has_releases"])
     d["has_ci"] = bool(d["has_ci"])
+    d["has_tests"] = bool(d.get("has_tests", 0))
+    d["has_manifest"] = bool(d.get("has_manifest", 0))
     try:
         d["topics"] = json.loads(d.pop("topics_json", "[]"))
     except json.JSONDecodeError:
@@ -123,14 +139,22 @@ class CatalogDB:
             await conn.executescript(schema_sql)
             cur = await conn.execute("PRAGMA table_info(repositories)")
             cols = {row["name"] for row in await cur.fetchall()}
-            if "readme_text" not in cols:
-                await conn.execute(
-                    "ALTER TABLE repositories ADD COLUMN readme_text TEXT NOT NULL DEFAULT ''"
-                )
-            if "docs_json" not in cols:
-                await conn.execute(
-                    "ALTER TABLE repositories ADD COLUMN docs_json TEXT NOT NULL DEFAULT '{}'"
-                )
+            migrations = [
+                ("readme_text", "TEXT NOT NULL DEFAULT ''"),
+                ("docs_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("has_tests", "INTEGER NOT NULL DEFAULT 0"),
+                ("has_manifest", "INTEGER NOT NULL DEFAULT 0"),
+                ("total_commits", "INTEGER NOT NULL DEFAULT 0"),
+                ("disk_usage_kb", "INTEGER NOT NULL DEFAULT 0"),
+                ("open_issues", "INTEGER NOT NULL DEFAULT 0"),
+                ("open_prs", "INTEGER NOT NULL DEFAULT 0"),
+                ("created_at", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in cols:
+                    await conn.execute(
+                        f"ALTER TABLE repositories ADD COLUMN {col_name} {col_def}"
+                    )
             await conn.commit()
         finally:
             await conn.close()
@@ -240,7 +264,9 @@ class CatalogDB:
                     parent_pushed_at, commits_ahead, upstream_abandoned,
                     readme_length, readme_excerpt, readme_text, docs_json,
                     has_releases, latest_release_tag,
-                    has_ci, topics_json, score_breakdown_json, quality_score,
+                    has_ci, has_tests, has_manifest, total_commits, disk_usage_kb,
+                    open_issues, open_prs, created_at,
+                    topics_json, score_breakdown_json, quality_score,
                     pushed_at, indexed_at
                 ) VALUES (
                     :full_name, :owner, :name, :description, :homepage_url, :language,
@@ -248,7 +274,9 @@ class CatalogDB:
                     :parent_pushed_at, :commits_ahead, :upstream_abandoned,
                     :readme_length, :readme_excerpt, :readme_text, :docs_json,
                     :has_releases, :latest_release_tag,
-                    :has_ci, :topics_json, :score_breakdown_json, :quality_score,
+                    :has_ci, :has_tests, :has_manifest, :total_commits, :disk_usage_kb,
+                    :open_issues, :open_prs, :created_at,
+                    :topics_json, :score_breakdown_json, :quality_score,
                     :pushed_at, :indexed_at
                 )
                 ON CONFLICT(full_name) DO UPDATE SET
@@ -270,6 +298,13 @@ class CatalogDB:
                     has_releases = excluded.has_releases,
                     latest_release_tag = excluded.latest_release_tag,
                     has_ci = excluded.has_ci,
+                    has_tests = excluded.has_tests,
+                    has_manifest = excluded.has_manifest,
+                    total_commits = excluded.total_commits,
+                    disk_usage_kb = excluded.disk_usage_kb,
+                    open_issues = excluded.open_issues,
+                    open_prs = excluded.open_prs,
+                    created_at = excluded.created_at,
                     topics_json = excluded.topics_json,
                     score_breakdown_json = excluded.score_breakdown_json,
                     quality_score = excluded.quality_score,

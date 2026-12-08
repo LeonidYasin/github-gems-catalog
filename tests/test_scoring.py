@@ -51,12 +51,35 @@ def test_scores_zero_star_documented_repo_high():
             license_spdx="MIT",
             has_releases=True,
             has_ci=True,
+            has_tests=True,
+            has_manifest=True,
+            total_commits=45,
+            disk_usage_kb=320,
+            created_at="2026-01-01T00:00:00Z",
+            pushed_at="2026-06-01T00:00:00Z",
         )
     )
-    assert res.score == 90.0
+    assert res.score == 100.0
     assert res.rejected_reason == ""
-    assert res.breakdown["license"] == 15.0
+    assert res.breakdown["license"] == 10.0
     assert res.breakdown["releases"] == 15.0
+    assert res.breakdown["tests"] == 10.0
+    assert res.breakdown["commit_depth"] == 10.0
+
+
+def test_penalizes_tiny_wrapper_repo():
+    readme = "# AI Wrapper\n\n" + ("Nice marketing text.\n" * 40)
+    res = compute_quality_score(
+        RepoSignals(
+            readme_text=readme,
+            description="Empty wrapper repo",
+            disk_usage_kb=8,
+            total_commits=1,
+            has_releases=False,
+        )
+    )
+    assert res.breakdown["tiny_wrapper_penalty"] == -15.0
+    assert res.score < 20.0
 
 
 def test_scores_living_fork_with_abandoned_upstream():
@@ -74,7 +97,7 @@ def test_scores_living_fork_with_abandoned_upstream():
         )
     )
     assert res.upstream_abandoned is True
-    assert res.score == 75.0
+    assert res.score == 65.0
     assert res.breakdown["living_fork_divergence"] == 10.0
     assert res.breakdown["upstream_abandoned_bonus"] == 10.0
 
