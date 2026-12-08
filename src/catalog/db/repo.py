@@ -1,0 +1,355 @@
+"""Async SQLite + FTS5 repository layer."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+
+
+@dataclass
+class RepositoryRecord:
+    full_name: str
+    owner: str
+    name: str
+    description: str = ""
+    homepage_url: str = ""
+    language: str = ""
+    license_spdx: str = ""
+    stars: int = 0
+    forks_count: int = 0
+    is_fork: bool = False
+    parent_full_name: str = ""
+    parent_pushed_at: str = ""
+    commits_ahead: int = 0
+    upstream_abandoned: bool = False
+    readme_length: int = 0
+    readme_excerpt: str = ""
+    has_releases: bool = False
+    latest_release_tag: str = ""
+    has_ci: bool = False
+    topics: list[str] | None = None
+    score_breakdown: dict[str, float] | None = None
+    quality_score: float = 0.0
+    pushed_at: str = ""
+    indexed_at: str = ""
+
+    def to_row(self) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        return {
+            "full_name": self.full_name,
+            "owner": self.owner,
+            "name": self.name,
+            "description": self.description or "",
+            "homepage_url": self.homepage_url or "",
+            "language": self.language or "",
+            "license_spdx": self.license_spdx or "",
+            "stars": int(self.stars),
+            "forks_count": int(self.forks_count),
+            "is_fork": int(self.is_fork),
+            "parent_full_name": self.parent_full_name or "",
+            "parent_pushed_at": self.parent_pushed_at or "",
+            "commits_ahead": int(self.commits_ahead),
+            "upstream_abandoned": int(self.upstream_abandoned),
+            "readme_length": int(self.readme_length),
+            "readme_excerpt": self.readme_excerpt or "",
+            "has_releases": int(self.has_releases),
+            "latest_release_tag": self.latest_release_tag or "",
+            "has_ci": int(self.has_ci),
+            "topics_json": json.dumps(self.topics or [], ensure_ascii=False),
+            "score_breakdown_json": json.dumps(self.score_breakdown or {}, ensure_ascii=False),
+            "quality_score": float(self.quality_score),
+            "pushed_at": self.pushed_at or now,
+            "indexed_at": self.indexed_at or now,
+        }
+
+
+def _row_to_dict(row: aiosqlite.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["is_fork"] = bool(d["is_fork"])
+    d["upstream_abandoned"] = bool(d["upstream_abandoned"])
+    d["has_releases"] = bool(d["has_releases"])
+    d["has_ci"] = bool(d["has_ci"])
+    try:
+        d["topics"] = json.loads(d.pop("topics_json", "[]"))
+    except json.JSONDecodeError:
+        d["topics"] = []
+    try:
+        d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}"))
+    except json.JSONDecodeError:
+        d["score_breakdown"] = {}
+    return d
+
+
+def _sanitize_fts_query(raw: str) -> str:
+    tokens = re.findall(r"[A-Za-z0-9_\-\u0400-\u04FF\u4E00-\u9FFF]+", raw.strip())
+    if not tokens:
+        return ""
+    return " AND ".join(f'"{t}"*' for t in tokens[:8])
+
+
+class CatalogDB:
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+
+    async def connect(self) -> aiosqlite.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = await aiosqlite.connect(self.db_path)
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode=WAL;")
+        await conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    async def init_db(self) -> None:
+        schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
+        conn = await self.connect()
+        try:
+            await conn.executescript(schema_sql)
+            await conn.commit()
+        finally:
+            await conn.close()
+
+    async def enqueue_candidates(
+        self, full_names: list[str], source: str = "gharchive", priority: int = 0
+    ) -> int:
+        if not full_names:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        conn = await self.connect()
+        try:
+            before = conn.total_changes
+            await conn.executemany(
+                """
+                INSERT INTO ingestion_queue (full_name, source, priority, attempts, created_at)
+                VALUES (?, ?, ?, 0, ?)
+                ON CONFLICT(full_name) DO UPDATE SET
+                    priority = MAX(ingestion_queue.priority, excluded.priority)
+                """,
+                [(name.strip(), source, priority, now) for name in full_names if "/" in name],
+            )
+            await conn.commit()
+            return conn.total_changes - before
+        finally:
+            await conn.close()
+
+    async def pop_candidates(self, limit: int = 40) -> list[str]:
+        conn = await self.connect()
+        try:
+            cursor = await conn.execute(
+                """
+                SELECT full_name FROM ingestion_queue
+                ORDER BY priority DESC, created_at ASC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = await cursor.fetchall()
+            names = [r["full_name"] for r in rows]
+            if names:
+                placeholders = ",".join("?" for _ in names)
+                await conn.execute(
+                    f"DELETE FROM ingestion_queue WHERE full_name IN ({placeholders})",
+                    names,
+                )
+                await conn.commit()
+            return names
+        finally:
+            await conn.close()
+
+    async def upsert_repository(self, record: RepositoryRecord) -> None:
+        row = record.to_row()
+        conn = await self.connect()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO repositories (
+                    full_name, owner, name, description, homepage_url, language,
+                    license_spdx, stars, forks_count, is_fork, parent_full_name,
+                    parent_pushed_at, commits_ahead, upstream_abandoned,
+                    readme_length, readme_excerpt, has_releases, latest_release_tag,
+                    has_ci, topics_json, score_breakdown_json, quality_score,
+                    pushed_at, indexed_at
+                ) VALUES (
+                    :full_name, :owner, :name, :description, :homepage_url, :language,
+                    :license_spdx, :stars, :forks_count, :is_fork, :parent_full_name,
+                    :parent_pushed_at, :commits_ahead, :upstream_abandoned,
+                    :readme_length, :readme_excerpt, :has_releases, :latest_release_tag,
+                    :has_ci, :topics_json, :score_breakdown_json, :quality_score,
+                    :pushed_at, :indexed_at
+                )
+                ON CONFLICT(full_name) DO UPDATE SET
+                    description = excluded.description,
+                    homepage_url = excluded.homepage_url,
+                    language = excluded.language,
+                    license_spdx = excluded.license_spdx,
+                    stars = excluded.stars,
+                    forks_count = excluded.forks_count,
+                    is_fork = excluded.is_fork,
+                    parent_full_name = excluded.parent_full_name,
+                    parent_pushed_at = excluded.parent_pushed_at,
+                    commits_ahead = excluded.commits_ahead,
+                    upstream_abandoned = excluded.upstream_abandoned,
+                    readme_length = excluded.readme_length,
+                    readme_excerpt = excluded.readme_excerpt,
+                    has_releases = excluded.has_releases,
+                    latest_release_tag = excluded.latest_release_tag,
+                    has_ci = excluded.has_ci,
+                    topics_json = excluded.topics_json,
+                    score_breakdown_json = excluded.score_breakdown_json,
+                    quality_score = excluded.quality_score,
+                    pushed_at = excluded.pushed_at,
+                    indexed_at = excluded.indexed_at
+                """,
+                row,
+            )
+            await conn.commit()
+        finally:
+            await conn.close()
+
+    async def get_repository(self, owner: str, name: str) -> dict[str, Any] | None:
+        full_name = f"{owner}/{name}"
+        conn = await self.connect()
+        try:
+            cursor = await conn.execute(
+                "SELECT * FROM repositories WHERE LOWER(full_name) = LOWER(?)",
+                (full_name,),
+            )
+            row = await cursor.fetchone()
+            return _row_to_dict(row) if row else None
+        finally:
+            await conn.close()
+
+    async def search_repositories(
+        self,
+        *,
+        q: str = "",
+        repo_type: str = "all",
+        max_stars: int | None = None,
+        min_score: float = 0.0,
+        language: str = "",
+        topic: str = "",
+        has_releases: bool = False,
+        upstream_abandoned: bool = False,
+        limit: int = 24,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        where: list[str] = ["r.quality_score >= ?"]
+        params: list[Any] = [min_score]
+
+        fts_query = _sanitize_fts_query(q)
+        from_clause = "repositories r"
+        if fts_query:
+            from_clause = (
+                "repositories r JOIN repositories_fts fts ON fts.rowid = r.id"
+            )
+            where.append("repositories_fts MATCH ?")
+            params.append(fts_query)
+
+        if repo_type == "fork":
+            where.append("r.is_fork = 1")
+        elif repo_type == "original":
+            where.append("r.is_fork = 0")
+
+        if max_stars is not None:
+            where.append("r.stars <= ?")
+            params.append(max_stars)
+
+        if language:
+            where.append("LOWER(r.language) = LOWER(?)")
+            params.append(language.strip())
+
+        if topic:
+            where.append("LOWER(r.topics_json) LIKE LOWER(?)")
+            params.append(f'%"{topic.strip()}"%')
+
+        if has_releases:
+            where.append("r.has_releases = 1")
+
+        if upstream_abandoned:
+            where.append("r.upstream_abandoned = 1")
+
+        where_sql = " AND ".join(where)
+        conn = await self.connect()
+        try:
+            count_cur = await conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM {from_clause} WHERE {where_sql}",
+                params,
+            )
+            total = (await count_cur.fetchone())["cnt"]
+
+            order_sql = "r.quality_score DESC, r.pushed_at DESC"
+            data_cur = await conn.execute(
+                f"""
+                SELECT r.* FROM {from_clause}
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                LIMIT ? OFFSET ?
+                """,
+                [*params, limit, offset],
+            )
+            rows = await data_cur.fetchall()
+            return [_row_to_dict(r) for r in rows], total
+        finally:
+            await conn.close()
+
+    async def list_topics(self, limit: int = 30) -> list[tuple[str, int]]:
+        conn = await self.connect()
+        try:
+            cur = await conn.execute("SELECT topics_json FROM repositories")
+            rows = await cur.fetchall()
+            counts: Counter[str] = Counter()
+            for row in rows:
+                try:
+                    for t in json.loads(row["topics_json"]):
+                        if t:
+                            counts[t.lower()] += 1
+                except json.JSONDecodeError:
+                    continue
+            return counts.most_common(limit)
+        finally:
+            await conn.close()
+
+    async def list_all_slugs(self) -> list[tuple[str, str]]:
+        conn = await self.connect()
+        try:
+            cur = await conn.execute(
+                "SELECT full_name, indexed_at FROM repositories ORDER BY quality_score DESC"
+            )
+            rows = await cur.fetchall()
+            return [(r["full_name"], r["indexed_at"][:10]) for r in rows]
+        finally:
+            await conn.close()
+
+    async def get_stats(self) -> dict[str, int]:
+        conn = await self.connect()
+        try:
+            cur = await conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN stars <= 50 THEN 1 ELSE 0 END) AS hidden_gems,
+                    SUM(CASE WHEN is_fork = 1 THEN 1 ELSE 0 END) AS living_forks,
+                    SUM(CASE WHEN upstream_abandoned = 1 THEN 1 ELSE 0 END) AS abandoned_upstream_forks
+                FROM repositories
+                """
+            )
+            row = await cur.fetchone()
+            q_cur = await conn.execute("SELECT COUNT(*) AS cnt FROM ingestion_queue")
+            q_row = await q_cur.fetchone()
+            return {
+                "total": row["total"] or 0,
+                "hidden_gems": row["hidden_gems"] or 0,
+                "living_forks": row["living_forks"] or 0,
+                "abandoned_upstream_forks": row["abandoned_upstream_forks"] or 0,
+                "queue_size": q_row["cnt"] or 0,
+            }
+        finally:
+            await conn.close()

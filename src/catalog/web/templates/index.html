@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<section style="margin-bottom: 20px;">
+  <h1 style="margin: 0 0 6px 0;">{% if topic %}{{ t.topic_heading }}: #{{ topic }}{% else %}{{ t.site_title }}{% endif %}</h1>
+  <p class="muted" style="margin: 0 0 14px 0;">{{ t.site_tagline }}</p>
+  <div style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.85rem;" class="muted">
+    <span>{{ t.stats_total }}: <strong>{{ stats.total }}</strong></span>
+    <span>{{ t.stats_gems }}: <strong>{{ stats.hidden_gems }}</strong></span>
+    <span>{{ t.stats_forks }}: <strong>{{ stats.living_forks }}</strong></span>
+    <span>{{ t.stats_queue }}: <strong>{{ stats.queue_size }}</strong></span>
+  </div>
+</section>
+
+<form method="get" action="/" class="card" style="margin-bottom: 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="preset" value="{{ preset }}">
+  <input type="text" name="q" value="{{ q }}" placeholder="{{ t.search_placeholder }}" style="flex: 1 1 260px;">
+  <input type="text" name="language" value="{{ language }}" placeholder="{{ t.filter_language }}" style="width: 130px;">
+  <input type="number" name="min_score" value="{{ min_score|int }}" min="0" max="100" placeholder="{{ t.filter_min_score }}" style="width: 110px;">
+  <button type="submit" class="btn btn-primary">{{ t.filter_btn }}</button>
+</form>
+
+<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;">
+  <a class="btn {% if preset == 'all' %}btn-primary{% endif %}" href="/?preset=all&q={{ q }}&lang={{ lang }}">{{ t.preset_all }}</a>
+  <a class="btn {% if preset == 'gems' %}btn-primary{% endif %}" href="/?preset=gems&q={{ q }}&lang={{ lang }}">{{ t.preset_gems }}</a>
+  <a class="btn {% if preset == 'forks' %}btn-primary{% endif %}" href="/?preset=forks&q={{ q }}&lang={{ lang }}">{{ t.preset_forks }}</a>
+  <a class="btn {% if preset == 'abandoned' %}btn-primary{% endif %}" href="/?preset=abandoned&q={{ q }}&lang={{ lang }}">{{ t.preset_abandoned }}</a>
+  <a class="btn {% if preset == 'releases' %}btn-primary{% endif %}" href="/?preset=releases&q={{ q }}&lang={{ lang }}">{{ t.preset_releases }}</a>
+</div>
+
+{% if top_topics %}
+<div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px;">
+  {% for tp, cnt in top_topics %}
+  <a class="badge" href="/topics/{{ tp }}?lang={{ lang }}">#{{ tp }} ({{ cnt }})</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if repos %}
+<div class="grid">
+  {% for r in repos %}
+  <article class="card" style="display: flex; flex-direction: column; justify-content: space-between; gap: 10px;">
+    <div>
+      <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px;">
+        <a href="/r/{{ r.full_name }}?lang={{ lang }}" style="font-weight: 600; word-break: break-word;">{{ r.full_name }}</a>
+        <span class="badge badge-accent">{{ t.score_label }}: {{ r.quality_score|int }}</span>
+      </div>
+      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ r.description or r.readme_excerpt }}</p>
+    </div>
+    <div>
+      <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+        {% if r.stars <= 50 %}<span class="badge badge-good">{{ t.badge_gem }} · ★{{ r.stars }}</span>{% else %}<span class="badge">★{{ r.stars }}</span>{% endif %}
+        {% if r.language %}<span class="badge">{{ r.language }}</span>{% endif %}
+        {% if r.is_fork %}<span class="badge badge-warn">{{ t.badge_fork }}{% if r.commits_ahead > 0 %} · {{ t.badge_ahead.format(n=r.commits_ahead) }}{% endif %}</span>{% endif %}
+        {% if r.upstream_abandoned %}<span class="badge badge-warn">{{ t.badge_upstream_stale }}</span>{% endif %}
+        {% if r.has_releases %}<span class="badge">{{ t.badge_release }}{% if r.latest_release_tag %} {{ r.latest_release_tag }}{% endif %}</span>{% endif %}
+        {% if r.has_ci %}<span class="badge">{{ t.badge_ci }}</span>{% endif %}
+      </div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card">
+  <p class="muted" style="margin: 0;">{{ t.empty_results }}</p>
+</div>
+{% endif %}
+
+{% if total_pages > 1 %}
+<div style="display: flex; gap: 10px; justify-content: center; margin-top: 24px;">
+  {% if page > 1 %}
+  <a class="btn" href="/?preset={{ preset }}&q={{ q }}&language={{ language }}&page={{ page - 1 }}&lang={{ lang }}">&larr;</a>
+  {% endif %}
+  <span class="btn">{{ page }} / {{ total_pages }}</span>
+  {% if page < total_pages %}
+  <a class="btn" href="/?preset={{ preset }}&q={{ q }}&language={{ language }}&page={{ page + 1 }}&lang={{ lang }}">&rarr;</a>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

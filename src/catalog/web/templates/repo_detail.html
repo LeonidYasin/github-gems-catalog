@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{{ repo.full_name }} — {{ t.site_title }}{% endblock %}
+{% block meta_desc %}{{ repo.description or repo.readme_excerpt }}{% endblock %}
+{% block og_title %}{{ repo.full_name }} ({{ t.score_label }} {{ repo.quality_score|int }}/100){% endblock %}
+{% block og_desc %}{{ repo.description or repo.readme_excerpt }}{% endblock %}
+
+{% block content %}
+<p><a href="/?lang={{ lang }}">{{ t.detail_back }}</a></p>
+
+<article class="card">
+  <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+    <h1 style="margin: 0;">{{ repo.full_name }}</h1>
+    <div style="display: flex; gap: 8px; align-items: center;">
+      <span class="badge badge-accent">{{ t.score_label }}: {{ repo.quality_score|int }}/100</span>
+      <a class="btn btn-primary" href="https://github.com/{{ repo.full_name }}" target="_blank" rel="noopener">{{ t.detail_open_github }} ↗</a>
+    </div>
+  </div>
+
+  {% if repo.description %}
+  <p style="font-size: 1.05rem; margin: 12px 0;">{{ repo.description }}</p>
+  {% endif %}
+
+  {% if repo.is_fork and repo.parent_full_name %}
+  <p class="muted">
+    {{ t.detail_forked_from }}:
+    <a href="https://github.com/{{ repo.parent_full_name }}" target="_blank" rel="noopener">{{ repo.parent_full_name }}</a>
+    {% if repo.commits_ahead > 0 %} · <span class="badge badge-warn">{{ t.badge_ahead.format(n=repo.commits_ahead) }}</span>{% endif %}
+    {% if repo.upstream_abandoned %} · <span class="badge badge-warn">{{ t.badge_upstream_stale }}</span>{% endif %}
+  </p>
+  {% endif %}
+
+  <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0;">
+    <span class="badge">★ {{ repo.stars }}</span>
+    {% if repo.language %}<span class="badge">{{ repo.language }}</span>{% endif %}
+    {% if repo.license_spdx %}<span class="badge">{{ t.detail_license }}: {{ repo.license_spdx }}</span>{% endif %}
+    {% if repo.has_releases %}<span class="badge badge-good">{{ t.badge_release }} {{ repo.latest_release_tag }}</span>{% endif %}
+    {% if repo.has_ci %}<span class="badge">{{ t.badge_ci }}</span>{% endif %}
+    <span class="badge">{{ t.detail_pushed }}: {{ repo.pushed_at[:10] }}</span>
+  </div>
+
+  {% if repo.topics %}
+  <h3>{{ t.detail_topics }}</h3>
+  <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+    {% for tp in repo.topics %}
+    <a class="badge" href="/topics/{{ tp }}?lang={{ lang }}">#{{ tp }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if repo.readme_excerpt %}
+  <h3>{{ t.detail_readme_excerpt }}</h3>
+  <p class="card" style="margin: 0;">{{ repo.readme_excerpt }}</p>
+  {% endif %}
+
+  {% if repo.score_breakdown %}
+  <h3>{{ t.detail_score_breakdown }}</h3>
+  <ul>
+    {% for k, v in repo.score_breakdown.items() %}
+    <li><code>{{ k }}</code>: +{{ v|int }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</article>
+{% endblock %}

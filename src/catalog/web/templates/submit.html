@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ t.submit_title }} — {{ app_name }}{% endblock %}
+{% block content %}
+<section class="card" style="max-width: 680px;">
+  <h1 style="margin-top: 0;">{{ t.submit_title }}</h1>
+  <p class="muted">{{ t.submit_desc }}</p>
+
+  {% if error %}
+  <p class="badge badge-warn" style="display: block; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px;">{{ error }}</p>
+  {% endif %}
+  {% if success %}
+  <p class="badge badge-good" style="display: block; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px;">
+    {{ success }}
+    {% if submitted_repo %}<a href="/r/{{ submitted_repo }}?lang={{ lang }}">→ {{ submitted_repo }}</a>{% endif %}
+  </p>
+  {% endif %}
+
+  <form method="post" action="/submit" style="display: flex; flex-wrap: wrap; gap: 10px;">
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <input type="text" name="repo_url" required placeholder="{{ t.submit_placeholder }}" style="flex: 1 1 320px;">
+    <button type="submit" class="btn btn-primary">{{ t.submit_btn }}</button>
+  </form>
+</section>
+{% endblock %}

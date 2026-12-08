@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ t.site_title }}{% endblock %}</title>
+  <meta name="description" content="{% block meta_desc %}{{ t.site_tagline }}{% endblock %}">
+  <meta property="og:title" content="{% block og_title %}{{ t.site_title }}{% endblock %}">
+  <meta property="og:description" content="{% block og_desc %}{{ t.site_tagline }}{% endblock %}">
+  <meta property="og:type" content="website">
+  {% for l in supported_langs %}
+  <link rel="alternate" hreflang="{{ l }}" href="{{ request.url.path }}?lang={{ l }}">
+  {% endfor %}
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --bg-card: #f8fafc;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #dbeafe;
+      --good: #15803d;
+      --good-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --bg-card: #111827;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --border: #1e293b;
+        --accent: #60a5fa;
+        --accent-soft: #1e3a8a;
+        --good: #4ade80;
+        --good-bg: #052e16;
+        --warn: #fbbf24;
+        --warn-bg: #451a03;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 14px 0;
+      margin-bottom: 24px;
+    }
+    .nav-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { font-weight: 700; font-size: 1.15rem; color: var(--text); }
+    nav { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .lang-switch { display: flex; gap: 6px; font-size: 0.85rem; }
+    .lang-switch a {
+      padding: 2px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--muted);
+    }
+    .lang-switch a.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge-good { background: var(--good-bg); color: var(--good); border-color: transparent; }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+    .btn {
+      display: inline-block;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    input[type="text"], input[type="number"], select {
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+    footer {
+      margin-top: 48px;
+      padding: 20px 0;
+      border-top: 1px solid var(--border);
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    pre {
+      overflow-x: auto;
+      padding: 14px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav-row">
+      <a class="brand" href="/?lang={{ lang }}">{{ app_name }}</a>
+      <nav aria-label="Main navigation">
+        <a href="/?lang={{ lang }}">{{ t.nav_catalog }}</a>
+        <a href="/submit?lang={{ lang }}">{{ t.nav_submit }}</a>
+        <a href="/about?lang={{ lang }}">{{ t.nav_about }}</a>
+        <a href="/help?lang={{ lang }}">{{ t.nav_help }}</a>
+        <a href="/readme?lang={{ lang }}">{{ t.nav_readme }}</a>
+      </nav>
+      <div class="lang-switch" aria-label="Language">
+        <a href="?lang=ru" class="{% if lang == 'ru' %}active{% endif %}">RU</a>
+        <a href="?lang=en" class="{% if lang == 'en' %}active{% endif %}">EN</a>
+        <a href="?lang=zh" class="{% if lang == 'zh' %}active{% endif %}">中文</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer>
+    <div class="wrap nav-row">
+      <span>{{ app_name }} v{{ app_version }}</span>
+      <span><a href="/sitemap.xml">sitemap.xml</a> · <a href="/api/repos">API</a></span>
+    </div>
+  </footer>
+</body>
+</html>

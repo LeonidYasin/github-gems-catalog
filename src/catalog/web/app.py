@@ -1,0 +1,426 @@
+"""Starlette SSR catalog, REST API, and SEO endpoints."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
+from starlette.templating import Jinja2Templates
+
+from catalog import __app_name__, __version__
+from catalog.config import settings
+from catalog.db.repo import CatalogDB
+from catalog.ingest.gh_archive import fetch_gharchive_hour
+from catalog.ingest.graphql_enricher import enrich_batch, parse_github_repo_slug
+from catalog.web.i18n import SUPPORTED_LANGS, get_translations, resolve_lang
+
+logger = logging.getLogger("catalog.sync")
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+README_PATH = Path(__file__).resolve().parents[3] / "README.md"
+
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+def get_db(request: Request) -> CatalogDB:
+    return request.app.state.db
+
+
+async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
+    """Fetch recent GH Archive candidates and enrich queued batches."""
+    status["state"] = "running"
+    status["last_run_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
+        candidates = await fetch_gharchive_hour(target_hour)
+        queued = await db.enqueue_candidates(candidates, source="gharchive")
+        saved = 0
+        for _ in range(settings.auto_sync_batches):
+            slugs = await db.pop_candidates(limit=settings.graphql_batch_size)
+            if not slugs:
+                break
+            records = await enrich_batch(slugs, token=settings.github_token)
+            for rec in records:
+                if rec.quality_score >= settings.min_quality_score:
+                    await db.upsert_repository(rec)
+                    saved += 1
+        status["state"] = "idle"
+        status["last_error"] = ""
+        status["last_queued"] = queued
+        status["last_saved"] = saved
+    except Exception as exc:
+        logger.warning("Auto-sync cycle failed: %s", exc)
+        status["state"] = "error"
+        status["last_error"] = str(exc)
+
+
+async def _auto_sync_loop(db: CatalogDB, status: dict[str, Any]) -> None:
+    while True:
+        await _run_sync_once(db, status)
+        await asyncio.sleep(max(60, settings.auto_sync_interval_seconds))
+
+
+@asynccontextmanager
+async def lifespan(app: Starlette):
+    db = CatalogDB(settings.database_path)
+    await db.init_db()
+    app.state.db = db
+    app.state.sync_status = {
+        "enabled": settings.auto_sync_enabled,
+        "interval_seconds": settings.auto_sync_interval_seconds,
+        "state": "idle" if settings.auto_sync_enabled else "disabled",
+        "last_run_at": "",
+        "last_queued": 0,
+        "last_saved": 0,
+        "last_error": "",
+    }
+    sync_task: asyncio.Task[None] | None = None
+    if settings.auto_sync_enabled:
+        sync_task = asyncio.create_task(_auto_sync_loop(db, app.state.sync_status))
+    try:
+        yield
+    finally:
+        if sync_task is not None:
+            sync_task.cancel()
+            try:
+                await sync_task
+            except asyncio.CancelledError:
+                pass
+
+
+def _base_context(request: Request, lang_param: str | None = None) -> dict[str, Any]:
+    lang = resolve_lang(
+        lang_param, request.cookies.get("gems_lang"), settings.default_lang
+    )
+    return {
+        "request": request,
+        "lang": lang,
+        "supported_langs": SUPPORTED_LANGS,
+        "t": get_translations(lang),
+        "app_name": __app_name__,
+        "app_version": __version__,
+        "base_url": settings.base_url.rstrip("/"),
+    }
+
+
+def _render_with_lang_cookie(
+    template_name: str, context: dict[str, Any], lang_param: str | None
+) -> HTMLResponse:
+    response = templates.TemplateResponse(context["request"], template_name, context)
+    if lang_param and lang_param.lower() in SUPPORTED_LANGS:
+        response.set_cookie("gems_lang", lang_param.lower(), max_age=31536000)
+    return response
+
+
+def _int_param(raw: str | None, default: int, minimum: int = 0, maximum: int | None = None) -> int:
+    try:
+        val = int(raw) if raw is not None and raw != "" else default
+    except ValueError:
+        val = default
+    if val < minimum:
+        val = minimum
+    if maximum is not None and val > maximum:
+        val = maximum
+    return val
+
+
+def _float_param(raw: str | None, default: float = 0.0) -> float:
+    try:
+        return float(raw) if raw is not None and raw != "" else default
+    except ValueError:
+        return default
+
+
+async def catalog_home(request: Request) -> HTMLResponse:
+    qp = request.query_params
+    q = qp.get("q", "")
+    preset = qp.get("preset", "all")
+    language = qp.get("language", "")
+    topic = qp.get("topic", "")
+    min_score = _float_param(qp.get("min_score"), 0.0)
+    page = _int_param(qp.get("page"), 1, minimum=1)
+    lang = qp.get("lang")
+
+    db = get_db(request)
+    limit = 24
+    offset = (page - 1) * limit
+
+    repo_type = "all"
+    max_stars: int | None = None
+    has_releases = False
+    upstream_abandoned = False
+
+    if preset == "gems":
+        max_stars = settings.max_stars_gem
+    elif preset == "forks":
+        repo_type = "fork"
+    elif preset == "abandoned":
+        repo_type = "fork"
+        upstream_abandoned = True
+    elif preset == "releases":
+        has_releases = True
+
+    repos, total = await db.search_repositories(
+        q=q,
+        repo_type=repo_type,
+        max_stars=max_stars,
+        min_score=min_score,
+        language=language,
+        topic=topic,
+        has_releases=has_releases,
+        upstream_abandoned=upstream_abandoned,
+        limit=limit,
+        offset=offset,
+    )
+    stats = await db.get_stats()
+    top_topics = await db.list_topics(limit=15)
+
+    ctx = _base_context(request, lang)
+    ctx.update(
+        {
+            "repos": repos,
+            "total": total,
+            "page": page,
+            "total_pages": max(1, (total + limit - 1) // limit),
+            "q": q,
+            "preset": preset,
+            "language": language,
+            "topic": topic,
+            "min_score": min_score,
+            "stats": stats,
+            "top_topics": top_topics,
+        }
+    )
+    return _render_with_lang_cookie("index.html", ctx, lang)
+
+
+async def repo_detail(request: Request) -> HTMLResponse:
+    owner = request.path_params["owner"]
+    name = request.path_params["name"]
+    lang = request.query_params.get("lang")
+
+    db = get_db(request)
+    repo = await db.get_repository(owner, name)
+    ctx = _base_context(request, lang)
+    if not repo:
+        return templates.TemplateResponse(
+            request,
+            "info.html",
+            {**ctx, "page_title": "404", "body_html": "<p>Repository not found.</p>"},
+            status_code=404,
+        )
+    ctx["repo"] = repo
+    return _render_with_lang_cookie("repo_detail.html", ctx, lang)
+
+
+async def topic_page(request: Request) -> HTMLResponse:
+    topic = request.path_params["topic"]
+    page = _int_param(request.query_params.get("page"), 1, minimum=1)
+    lang = request.query_params.get("lang")
+
+    db = get_db(request)
+    limit = 24
+    repos, total = await db.search_repositories(
+        topic=topic, limit=limit, offset=(page - 1) * limit
+    )
+    ctx = _base_context(request, lang)
+    ctx.update(
+        {
+            "repos": repos,
+            "total": total,
+            "page": page,
+            "total_pages": max(1, (total + limit - 1) // limit),
+            "q": "",
+            "preset": "all",
+            "language": "",
+            "topic": topic,
+            "min_score": 0.0,
+            "stats": await db.get_stats(),
+            "top_topics": await db.list_topics(limit=15),
+        }
+    )
+    return _render_with_lang_cookie("index.html", ctx, lang)
+
+
+async def submit_get(request: Request) -> HTMLResponse:
+    lang = request.query_params.get("lang")
+    ctx = _base_context(request, lang)
+    return _render_with_lang_cookie("submit.html", ctx, lang)
+
+
+async def submit_post(request: Request) -> HTMLResponse:
+    form = await request.form()
+    repo_url = str(form.get("repo_url", ""))
+    lang_raw = form.get("lang")
+    lang = str(lang_raw) if lang_raw else None
+
+    ctx = _base_context(request, lang)
+    t = ctx["t"]
+    slug = parse_github_repo_slug(repo_url)
+    if not slug:
+        ctx["error"] = t["submit_invalid"]
+        return _render_with_lang_cookie("submit.html", ctx, lang)
+
+    full_slug = f"{slug[0]}/{slug[1]}"
+    records = await enrich_batch([full_slug], token=settings.github_token)
+    if not records:
+        ctx["error"] = t["submit_not_found"]
+        return _render_with_lang_cookie("submit.html", ctx, lang)
+
+    rec = records[0]
+    if rec.quality_score < settings.min_quality_score:
+        ctx["error"] = t["submit_rejected"].format(
+            score=rec.quality_score, min_score=settings.min_quality_score
+        )
+        return _render_with_lang_cookie("submit.html", ctx, lang)
+
+    db = get_db(request)
+    await db.upsert_repository(rec)
+    ctx["success"] = t["submit_success"].format(
+        name=rec.full_name, score=rec.quality_score
+    )
+    ctx["submitted_repo"] = rec.full_name
+    return _render_with_lang_cookie("submit.html", ctx, lang)
+
+
+async def about_page(request: Request) -> HTMLResponse:
+    lang = request.query_params.get("lang")
+    db = get_db(request)
+    stats = await db.get_stats()
+    sync = getattr(request.app.state, "sync_status", {})
+    ctx = _base_context(request, lang)
+    t = ctx["t"]
+    body = f"""
+    <ul>
+      <li><strong>Application:</strong> {__app_name__} v{__version__}</li>
+      <li><strong>Storage:</strong> SQLite + FTS5 (<code>{settings.database_path}</code>)</li>
+      <li><strong>Data Sources:</strong> GH Archive (<code>data.gharchive.org</code>) &amp; GitHub GraphQL/REST API</li>
+      <li><strong>Indexed Repositories:</strong> {stats['total']} (≤50★ Gems: {stats['hidden_gems']}, Living Forks: {stats['living_forks']})</li>
+      <li><strong>Queue Size:</strong> {stats['queue_size']}</li>
+      <li><strong>Auto-Sync:</strong> {sync.get('state', 'unknown')} (interval: {sync.get('interval_seconds', 0)}s, last saved: {sync.get('last_saved', 0)})</li>
+      <li><strong>Quality Threshold:</strong> {settings.min_quality_score}/100</li>
+    </ul>
+    """
+    ctx.update({"page_title": t["about_title"], "body_html": body})
+    return _render_with_lang_cookie("info.html", ctx, lang)
+
+
+async def help_page(request: Request) -> HTMLResponse:
+    lang = request.query_params.get("lang")
+    ctx = _base_context(request, lang)
+    t = ctx["t"]
+    body = """
+    <h3>Scoring Formula (0–100)</h3>
+    <ul>
+      <li><strong>README &ge; 500 chars:</strong> +20 pts (detailed &ge; 2000 chars + headings: +10 pts)</li>
+      <li><strong>About description &ge; 10 chars:</strong> +10 pts</li>
+      <li><strong>Topics &ge; 2 tags:</strong> +10 pts</li>
+      <li><strong>Valid LICENSE:</strong> +15 pts</li>
+      <li><strong>GitHub Releases:</strong> +15 pts</li>
+      <li><strong>CI Workflows (<code>.github/workflows</code>):</strong> +10 pts</li>
+      <li><strong>Living Fork (&ge; 3 commits ahead):</strong> +10 pts</li>
+      <li><strong>Abandoned Upstream (&gt; 30 days newer than parent):</strong> +10 pts</li>
+    </ul>
+    <p>Archived repositories, READMEs under 150 chars, and unmodified mirror forks are automatically excluded.</p>
+    """
+    ctx.update({"page_title": t["help_title"], "body_html": body})
+    return _render_with_lang_cookie("info.html", ctx, lang)
+
+
+async def readme_page(request: Request) -> HTMLResponse:
+    lang = request.query_params.get("lang")
+    ctx = _base_context(request, lang)
+    t = ctx["t"]
+    content = (
+        README_PATH.read_text(encoding="utf-8")
+        if README_PATH.exists()
+        else "README.md not found."
+    )
+    escaped = (
+        content.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    )
+    ctx.update(
+        {"page_title": t["readme_title"], "body_html": f"<pre>{escaped}</pre>"}
+    )
+    return _render_with_lang_cookie("info.html", ctx, lang)
+
+
+async def api_repos(request: Request) -> JSONResponse:
+    qp = request.query_params
+    max_stars_raw = qp.get("max_stars")
+    max_stars = _int_param(max_stars_raw, 0) if max_stars_raw else None
+
+    db = get_db(request)
+    repos, total = await db.search_repositories(
+        q=qp.get("q", ""),
+        repo_type=qp.get("repo_type", "all"),
+        max_stars=max_stars,
+        min_score=_float_param(qp.get("min_score"), 0.0),
+        language=qp.get("language", ""),
+        topic=qp.get("topic", ""),
+        has_releases=qp.get("has_releases", "").lower() in {"1", "true", "yes"},
+        upstream_abandoned=qp.get("upstream_abandoned", "").lower() in {"1", "true", "yes"},
+        limit=_int_param(qp.get("limit"), 24, minimum=1, maximum=100),
+        offset=_int_param(qp.get("offset"), 0, minimum=0),
+    )
+    return JSONResponse({"total": total, "items": repos})
+
+
+async def sitemap(request: Request) -> Response:
+    db = get_db(request)
+    slugs = await db.list_all_slugs()
+    topics = await db.list_topics(limit=100)
+    base = settings.base_url.rstrip("/")
+
+    urls = [f"<url><loc>{base}/</loc></url>"]
+    for topic, _ in topics:
+        urls.append(f"<url><loc>{base}/topics/{topic}</loc></url>")
+    for full_name, lastmod in slugs:
+        urls.append(
+            f"<url><loc>{base}/r/{full_name}</loc><lastmod>{lastmod}</lastmod></url>"
+        )
+
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(urls)
+        + "\n</urlset>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+async def robots(request: Request) -> PlainTextResponse:
+    base = settings.base_url.rstrip("/")
+    return PlainTextResponse(f"User-agent: *\nAllow: /\nSitemap: {base}/sitemap.xml\n")
+
+
+async def api_sync_status(request: Request) -> JSONResponse:
+    sync = getattr(request.app.state, "sync_status", {})
+    stats = await get_db(request).get_stats()
+    return JSONResponse({"sync": sync, "stats": stats})
+
+
+routes = [
+    Route("/", catalog_home, methods=["GET"]),
+    Route("/r/{owner}/{name}", repo_detail, methods=["GET"]),
+    Route("/topics/{topic}", topic_page, methods=["GET"]),
+    Route("/submit", submit_get, methods=["GET"]),
+    Route("/submit", submit_post, methods=["POST"]),
+    Route("/about", about_page, methods=["GET"]),
+    Route("/help", help_page, methods=["GET"]),
+    Route("/readme", readme_page, methods=["GET"]),
+    Route("/api/repos", api_repos, methods=["GET"]),
+    Route("/api/sync-status", api_sync_status, methods=["GET"]),
+    Route("/sitemap.xml", sitemap, methods=["GET"]),
+    Route("/robots.txt", robots, methods=["GET"]),
+]
+
+app = Starlette(routes=routes, lifespan=lifespan)
