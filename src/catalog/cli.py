@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import uvicorn
 
+from catalog.ai.gemma_analyzer import analyze_repository, probe_edgebridge
 from catalog.config import settings
 from catalog.db.repo import CatalogDB
 from catalog.ingest.backfill import run_one_random_backfill_slot
@@ -89,12 +90,45 @@ async def _cmd_rescore() -> None:
     print(f"Rescored {updated} repositories with continuous quality formula.")
 
 
+async def _cmd_analyze_ai(limit: int) -> None:
+    ready, model_id, engine_info = await probe_edgebridge(
+        settings.ai_base_url, settings.ai_api_key, settings.ai_model
+    )
+    if not ready:
+        print(f"EdgeBridge AI is not ready at {settings.ai_base_url}")
+        return
+    print(f"Connected to {model_id} ({engine_info})")
+    db = CatalogDB(settings.database_path)
+    await db.init_db()
+    done = 0
+    for _ in range(limit):
+        repo = await db.next_unanalyzed_repo(settings.ai_min_quality_score)
+        if not repo:
+            break
+        res = await analyze_repository(
+            repo, settings.ai_base_url, model_id, settings.ai_api_key
+        )
+        combined = await db.save_ai_analysis(
+            repo["full_name"],
+            ai_score=res.ai_score,
+            category=res.category,
+            is_spam=res.is_spam,
+            summary_ru=res.summary_ru,
+            ai_weight=settings.ai_weight,
+        )
+        done += 1
+        print(f"[{done}] {repo['full_name']} -> AI={res.ai_score}/10 ({res.category}), combined={combined}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="gems-catalog")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", help="Initialize SQLite FTS5 database")
     sub.add_parser("rescore", help="Recompute quality scores for all stored repositories")
+
+    p_ai = sub.add_parser("analyze-ai", help="Run Gemma 4 analysis via EdgeBridge AI")
+    p_ai.add_argument("--limit", type=int, default=20, help="Max repositories to analyze")
 
     p_gha = sub.add_parser("ingest-gharchive", help="Fetch candidates from GH Archive")
     p_gha.add_argument("--hours-ago", type=int, default=2, help="Hours ago UTC to fetch")
@@ -120,6 +154,8 @@ def main() -> None:
         asyncio.run(_cmd_init_db())
     elif args.command == "rescore":
         asyncio.run(_cmd_rescore())
+    elif args.command == "analyze-ai":
+        asyncio.run(_cmd_analyze_ai(args.limit))
     elif args.command == "ingest-gharchive":
         asyncio.run(_cmd_ingest_gharchive(args.hours_ago))
     elif args.command == "enrich":

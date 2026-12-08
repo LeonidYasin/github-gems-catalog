@@ -11,10 +11,20 @@
   <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
     <h1 style="margin: 0;">{{ repo.full_name }}</h1>
     <div style="display: flex; gap: 8px; align-items: center;">
-      <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(repo.quality_score) }}/100</span>
+      <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(repo.combined_score or repo.quality_score) }}/100</span>
+      {% if repo.ai_score is not none %}<span class="badge badge-good">Gemma 4: {{ "%.1f"|format(repo.ai_score) }}/10</span>{% endif %}
       <a class="btn btn-primary" href="https://github.com/{{ repo.full_name }}" target="_blank" rel="noopener">{{ t.detail_open_github }} ↗</a>
     </div>
   </div>
+
+  {% if repo.ai_summary_ru %}
+  <div class="card" style="margin: 12px 0; border-left: 3px solid var(--accent);">
+    <strong>{{ t.ai_summary_title }}</strong>
+    {% if repo.ai_category %}<span class="badge" style="margin-left: 6px;">{{ repo.ai_category }}</span>{% endif %}
+    {% if repo.ai_is_spam %}<span class="badge badge-warn" style="margin-left: 6px;">{{ t.ai_spam_badge }}</span>{% endif %}
+    <p style="margin: 6px 0 0 0;">{{ repo.ai_summary_ru }}</p>
+  </div>
+  {% endif %}
 
   {% if repo.description %}
   <p style="font-size: 1.05rem; margin: 12px 0;">{{ repo.description }}</p>

@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS repositories (
     topics_json TEXT NOT NULL DEFAULT '[]',
     score_breakdown_json TEXT NOT NULL DEFAULT '{}',
     quality_score REAL NOT NULL DEFAULT 0.0,
+    ai_score REAL DEFAULT NULL,
+    ai_category TEXT NOT NULL DEFAULT '',
+    ai_summary_ru TEXT NOT NULL DEFAULT '',
+    ai_is_spam INTEGER NOT NULL DEFAULT 0,
+    ai_analyzed_at TEXT NOT NULL DEFAULT '',
+    combined_score REAL NOT NULL DEFAULT 0.0,
     pushed_at TEXT NOT NULL DEFAULT '',
     indexed_at TEXT NOT NULL DEFAULT ''
 );

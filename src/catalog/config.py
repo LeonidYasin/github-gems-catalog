@@ -24,6 +24,13 @@ class Settings:
     api_max_hourly_usage_pct: int = int(os.getenv("GEMS_API_MAX_HOURLY_USAGE_PCT", "45"))
     backfill_days: int = int(os.getenv("GEMS_BACKFILL_DAYS", "180"))
     recheck_ttl_days: int = int(os.getenv("GEMS_RECHECK_TTL_DAYS", "14"))
+    ai_enabled: bool = os.getenv("GEMS_AI_ENABLED", "true").lower() in {"1", "true", "yes"}
+    ai_base_url: str = os.getenv("GEMS_AI_BASE_URL", "http://127.0.0.1:8080/v1")
+    ai_api_key: str = os.getenv("GEMS_AI_API_KEY", "")
+    ai_model: str = os.getenv("GEMS_AI_MODEL", "")
+    ai_min_quality_score: float = float(os.getenv("GEMS_AI_MIN_QUALITY_SCORE", "0.0"))
+    ai_weight: float = float(os.getenv("GEMS_AI_WEIGHT", "0.50"))
+    ai_pause_seconds: float = float(os.getenv("GEMS_AI_PAUSE_SECONDS", "1.5"))
 
 
 settings = Settings()

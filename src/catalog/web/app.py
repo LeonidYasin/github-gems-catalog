@@ -16,6 +16,11 @@ from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
 from catalog import __app_name__, __version__
+from catalog.ai.gemma_analyzer import (
+    AI_CATEGORIES,
+    analyze_repository,
+    probe_edgebridge,
+)
 from catalog.config import settings
 from catalog.db.repo import CatalogDB
 from catalog.ingest.backfill import run_one_random_backfill_slot
@@ -172,6 +177,58 @@ async def _auto_sync_loop(db: CatalogDB, status: dict[str, Any]) -> None:
         await asyncio.sleep(delay)
 
 
+async def _ai_analyzer_loop(db: CatalogDB, ai_status: dict[str, Any]) -> None:
+    """Continuously enrich repos using local EdgeBridge AI (Gemma 4) when online."""
+    while True:
+        try:
+            ready, model_id, engine_info = await probe_edgebridge(
+                settings.ai_base_url, settings.ai_api_key, settings.ai_model
+            )
+            if not ready:
+                ai_status["state"] = "offline"
+                ai_status["model"] = ""
+                ai_status["engine"] = ""
+                ai_status["current_repo"] = ""
+                await asyncio.sleep(15)
+                continue
+
+            ai_status["model"] = model_id
+            ai_status["engine"] = engine_info
+            repo = await db.next_unanalyzed_repo(settings.ai_min_quality_score)
+            if not repo:
+                ai_status["state"] = "idle"
+                ai_status["current_repo"] = ""
+                await asyncio.sleep(10)
+                continue
+
+            ai_status["state"] = "analyzing"
+            ai_status["current_repo"] = repo["full_name"]
+            res = await analyze_repository(
+                repo, settings.ai_base_url, model_id, settings.ai_api_key
+            )
+            combined = await db.save_ai_analysis(
+                repo["full_name"],
+                ai_score=res.ai_score,
+                category=res.category,
+                is_spam=res.is_spam,
+                summary_ru=res.summary_ru,
+                ai_weight=settings.ai_weight,
+            )
+            ai_status["analyzed_session"] = int(ai_status.get("analyzed_session", 0)) + 1
+            ai_status["last_repo"] = repo["full_name"]
+            ai_status["last_ai_score"] = res.ai_score
+            ai_status["last_combined"] = combined
+            ai_status["last_error"] = ""
+            await asyncio.sleep(max(0.5, settings.ai_pause_seconds))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("AI analyzer error: %s", exc)
+            ai_status["state"] = "error"
+            ai_status["last_error"] = str(exc)
+            await asyncio.sleep(10)
+
+
 @asynccontextmanager
 async def lifespan(app: Starlette):
     db = CatalogDB(settings.database_path)
@@ -200,18 +257,35 @@ async def lifespan(app: Starlette):
         "last_error": "",
         "rate_limit": dict(LAST_RATE_LIMIT),
     }
+    app.state.ai_status = {
+        "enabled": settings.ai_enabled,
+        "base_url": settings.ai_base_url,
+        "state": "offline" if settings.ai_enabled else "disabled",
+        "model": "",
+        "engine": "",
+        "current_repo": "",
+        "last_repo": "",
+        "last_ai_score": None,
+        "last_combined": None,
+        "analyzed_session": 0,
+        "last_error": "",
+    }
     sync_task: asyncio.Task[None] | None = None
+    ai_task: asyncio.Task[None] | None = None
     if settings.auto_sync_enabled:
         sync_task = asyncio.create_task(_auto_sync_loop(db, app.state.sync_status))
+    if settings.ai_enabled:
+        ai_task = asyncio.create_task(_ai_analyzer_loop(db, app.state.ai_status))
     try:
         yield
     finally:
-        if sync_task is not None:
-            sync_task.cancel()
-            try:
-                await sync_task
-            except asyncio.CancelledError:
-                pass
+        for t in (sync_task, ai_task):
+            if t is not None:
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
 
 
 def _base_context(request: Request, lang_param: str | None = None) -> dict[str, Any]:
@@ -263,6 +337,7 @@ async def catalog_home(request: Request) -> HTMLResponse:
     preset = qp.get("preset", "all")
     language = qp.get("language", "")
     topic = qp.get("topic", "")
+    category = qp.get("category", "")
     min_score = _float_param(qp.get("min_score"), 0.0)
     page = _int_param(qp.get("page"), 1, minimum=1)
     lang = qp.get("lang")
@@ -293,6 +368,7 @@ async def catalog_home(request: Request) -> HTMLResponse:
         min_score=min_score,
         language=language,
         topic=topic,
+        category=category,
         has_releases=has_releases,
         upstream_abandoned=upstream_abandoned,
         limit=limit,
@@ -312,10 +388,13 @@ async def catalog_home(request: Request) -> HTMLResponse:
             "preset": preset,
             "language": language,
             "topic": topic,
+            "category": category,
+            "ai_categories": AI_CATEGORIES,
             "min_score": min_score,
             "stats": stats,
             "top_topics": top_topics,
             "sync_status": getattr(request.app.state, "sync_status", {}),
+            "ai_status": getattr(request.app.state, "ai_status", {}),
         }
     )
     return _render_with_lang_cookie("index.html", ctx, lang)
@@ -361,10 +440,13 @@ async def topic_page(request: Request) -> HTMLResponse:
             "preset": "all",
             "language": "",
             "topic": topic,
+            "category": "",
+            "ai_categories": AI_CATEGORIES,
             "min_score": 0.0,
             "stats": await db.get_stats(),
             "top_topics": await db.list_topics(limit=15),
             "sync_status": getattr(request.app.state, "sync_status", {}),
+            "ai_status": getattr(request.app.state, "ai_status", {}),
         }
     )
     return _render_with_lang_cookie("index.html", ctx, lang)
@@ -416,6 +498,7 @@ async def about_page(request: Request) -> HTMLResponse:
     db = get_db(request)
     stats = await db.get_stats()
     sync = getattr(request.app.state, "sync_status", {})
+    ai = getattr(request.app.state, "ai_status", {})
     ctx = _base_context(request, lang)
     t = ctx["t"]
     body = f"""
@@ -423,10 +506,11 @@ async def about_page(request: Request) -> HTMLResponse:
       <li><strong>Application:</strong> {__app_name__} v{__version__}</li>
       <li><strong>Storage:</strong> SQLite + FTS5 (<code>{settings.database_path}</code>)</li>
       <li><strong>Data Sources:</strong> GH Archive (<code>data.gharchive.org</code>) &amp; GitHub GraphQL/REST API</li>
-      <li><strong>Indexed Repositories:</strong> {stats['total']} (≤50★ Gems: {stats['hidden_gems']}, Living Forks: {stats['living_forks']})</li>
+      <li><strong>Indexed Repositories:</strong> {stats['total']} (≤50★ Gems: {stats['hidden_gems']}, Living Forks: {stats['living_forks']}, AI Analyzed: {stats.get('ai_analyzed', 0)})</li>
       <li><strong>Queue Size:</strong> {stats['queue_size']}</li>
       <li><strong>Auto-Sync:</strong> {sync.get('state', 'unknown')} (interval: {sync.get('interval_seconds', 0)}s, last saved: {sync.get('last_saved', 0)})</li>
-      <li><strong>Quality Threshold:</strong> {settings.min_quality_score}/100</li>
+      <li><strong>Gemma 4 / EdgeBridge AI:</strong> {ai.get('state', 'unknown')} ({ai.get('model') or 'no model loaded'}, {ai.get('base_url', '')})</li>
+      <li><strong>Quality Threshold:</strong> {settings.min_quality_score}/100 (AI weight: {int(settings.ai_weight * 100)}%)</li>
     </ul>
     """
     ctx.update({"page_title": t["about_title"], "body_html": body})
@@ -486,6 +570,7 @@ async def api_repos(request: Request) -> JSONResponse:
         min_score=_float_param(qp.get("min_score"), 0.0),
         language=qp.get("language", ""),
         topic=qp.get("topic", ""),
+        category=qp.get("category", ""),
         has_releases=qp.get("has_releases", "").lower() in {"1", "true", "yes"},
         upstream_abandoned=qp.get("upstream_abandoned", "").lower() in {"1", "true", "yes"},
         limit=_int_param(qp.get("limit"), 24, minimum=1, maximum=100),
@@ -524,8 +609,9 @@ async def robots(request: Request) -> PlainTextResponse:
 
 async def api_sync_status(request: Request) -> JSONResponse:
     sync = getattr(request.app.state, "sync_status", {})
+    ai = getattr(request.app.state, "ai_status", {})
     stats = await get_db(request).get_stats()
-    return JSONResponse({"sync": sync, "stats": stats})
+    return JSONResponse({"sync": sync, "ai": ai, "stats": stats})
 
 
 async def backfill_page(request: Request) -> HTMLResponse:

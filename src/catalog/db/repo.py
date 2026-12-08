@@ -48,6 +48,12 @@ class RepositoryRecord:
     topics: list[str] | None = None
     score_breakdown: dict[str, float] | None = None
     quality_score: float = 0.0
+    ai_score: float | None = None
+    ai_category: str = ""
+    ai_summary_ru: str = ""
+    ai_is_spam: bool = False
+    ai_analyzed_at: str = ""
+    combined_score: float | None = None
     pushed_at: str = ""
     indexed_at: str = ""
 
@@ -85,6 +91,9 @@ class RepositoryRecord:
             "topics_json": json.dumps(self.topics or [], ensure_ascii=False),
             "score_breakdown_json": json.dumps(self.score_breakdown or {}, ensure_ascii=False),
             "quality_score": float(self.quality_score),
+            "combined_score": float(
+                self.combined_score if self.combined_score is not None else self.quality_score
+            ),
             "pushed_at": self.pushed_at or now,
             "indexed_at": self.indexed_at or now,
         }
@@ -98,6 +107,7 @@ def _row_to_dict(row: aiosqlite.Row) -> dict[str, Any]:
     d["has_ci"] = bool(d["has_ci"])
     d["has_tests"] = bool(d.get("has_tests", 0))
     d["has_manifest"] = bool(d.get("has_manifest", 0))
+    d["ai_is_spam"] = bool(d.get("ai_is_spam", 0))
     try:
         d["topics"] = json.loads(d.pop("topics_json", "[]"))
     except json.JSONDecodeError:
@@ -149,12 +159,28 @@ class CatalogDB:
                 ("open_issues", "INTEGER NOT NULL DEFAULT 0"),
                 ("open_prs", "INTEGER NOT NULL DEFAULT 0"),
                 ("created_at", "TEXT NOT NULL DEFAULT ''"),
+                ("ai_score", "REAL DEFAULT NULL"),
+                ("ai_category", "TEXT NOT NULL DEFAULT ''"),
+                ("ai_summary_ru", "TEXT NOT NULL DEFAULT ''"),
+                ("ai_is_spam", "INTEGER NOT NULL DEFAULT 0"),
+                ("ai_analyzed_at", "TEXT NOT NULL DEFAULT ''"),
+                ("combined_score", "REAL NOT NULL DEFAULT 0.0"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in cols:
                     await conn.execute(
                         f"ALTER TABLE repositories ADD COLUMN {col_name} {col_def}"
                     )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_repos_combined ON repositories(combined_score DESC, quality_score DESC)"
+            )
+            await conn.execute(
+                """
+                UPDATE repositories
+                SET combined_score = quality_score
+                WHERE ai_analyzed_at = '' AND combined_score = 0.0 AND quality_score > 0.0
+                """
+            )
             await conn.commit()
         finally:
             await conn.close()
@@ -266,7 +292,7 @@ class CatalogDB:
                     has_releases, latest_release_tag,
                     has_ci, has_tests, has_manifest, total_commits, disk_usage_kb,
                     open_issues, open_prs, created_at,
-                    topics_json, score_breakdown_json, quality_score,
+                    topics_json, score_breakdown_json, quality_score, combined_score,
                     pushed_at, indexed_at
                 ) VALUES (
                     :full_name, :owner, :name, :description, :homepage_url, :language,
@@ -276,7 +302,7 @@ class CatalogDB:
                     :has_releases, :latest_release_tag,
                     :has_ci, :has_tests, :has_manifest, :total_commits, :disk_usage_kb,
                     :open_issues, :open_prs, :created_at,
-                    :topics_json, :score_breakdown_json, :quality_score,
+                    :topics_json, :score_breakdown_json, :quality_score, :combined_score,
                     :pushed_at, :indexed_at
                 )
                 ON CONFLICT(full_name) DO UPDATE SET
@@ -308,6 +334,10 @@ class CatalogDB:
                     topics_json = excluded.topics_json,
                     score_breakdown_json = excluded.score_breakdown_json,
                     quality_score = excluded.quality_score,
+                    combined_score = CASE
+                        WHEN repositories.ai_analyzed_at = '' THEN excluded.quality_score
+                        ELSE repositories.combined_score
+                    END,
                     pushed_at = excluded.pushed_at,
                     indexed_at = excluded.indexed_at
                 """,
@@ -339,6 +369,7 @@ class CatalogDB:
         min_score: float = 0.0,
         language: str = "",
         topic: str = "",
+        category: str = "",
         has_releases: bool = False,
         upstream_abandoned: bool = False,
         limit: int = 24,
@@ -373,6 +404,10 @@ class CatalogDB:
             where.append("LOWER(r.topics_json) LIKE LOWER(?)")
             params.append(f'%"{topic.strip()}"%')
 
+        if category:
+            where.append("LOWER(r.ai_category) = LOWER(?)")
+            params.append(category.strip())
+
         if has_releases:
             where.append("r.has_releases = 1")
 
@@ -388,7 +423,7 @@ class CatalogDB:
             )
             total = (await count_cur.fetchone())["cnt"]
 
-            order_sql = "r.quality_score DESC, r.pushed_at DESC"
+            order_sql = "r.combined_score DESC, r.quality_score DESC, r.pushed_at DESC"
             data_cur = await conn.execute(
                 f"""
                 SELECT r.* FROM {from_clause}
@@ -440,7 +475,8 @@ class CatalogDB:
                     COUNT(*) AS total,
                     SUM(CASE WHEN stars <= 50 THEN 1 ELSE 0 END) AS hidden_gems,
                     SUM(CASE WHEN is_fork = 1 THEN 1 ELSE 0 END) AS living_forks,
-                    SUM(CASE WHEN upstream_abandoned = 1 THEN 1 ELSE 0 END) AS abandoned_upstream_forks
+                    SUM(CASE WHEN upstream_abandoned = 1 THEN 1 ELSE 0 END) AS abandoned_upstream_forks,
+                    SUM(CASE WHEN ai_analyzed_at != '' THEN 1 ELSE 0 END) AS ai_analyzed
                 FROM repositories
                 """
             )
@@ -452,8 +488,70 @@ class CatalogDB:
                 "hidden_gems": row["hidden_gems"] or 0,
                 "living_forks": row["living_forks"] or 0,
                 "abandoned_upstream_forks": row["abandoned_upstream_forks"] or 0,
+                "ai_analyzed": row["ai_analyzed"] or 0,
                 "queue_size": q_row["cnt"] or 0,
             }
+        finally:
+            await conn.close()
+
+    async def next_unanalyzed_repo(self, min_quality_score: float = 0.0) -> dict[str, Any] | None:
+        conn = await self.connect()
+        try:
+            cur = await conn.execute(
+                """
+                SELECT * FROM repositories
+                WHERE ai_analyzed_at = '' AND quality_score >= ?
+                ORDER BY quality_score DESC, pushed_at DESC
+                LIMIT 1
+                """,
+                (min_quality_score,),
+            )
+            row = await cur.fetchone()
+            return _row_to_dict(row) if row else None
+        finally:
+            await conn.close()
+
+    async def save_ai_analysis(
+        self,
+        full_name: str,
+        *,
+        ai_score: float,
+        category: str,
+        is_spam: bool,
+        summary_ru: str,
+        ai_weight: float = 0.50,
+    ) -> float:
+        now = datetime.now(timezone.utc).isoformat()
+        conn = await self.connect()
+        try:
+            cur = await conn.execute(
+                "SELECT quality_score FROM repositories WHERE full_name = ?",
+                (full_name,),
+            )
+            row = await cur.fetchone()
+            if not row:
+                return 0.0
+            q_score = float(row["quality_score"] or 0.0)
+            if is_spam:
+                combined = 0.0
+            else:
+                w = max(0.0, min(1.0, ai_weight))
+                combined = round((1.0 - w) * q_score + w * (ai_score * 10.0), 1)
+            await conn.execute(
+                """
+                UPDATE repositories
+                SET ai_score = ?,
+                    ai_category = ?,
+                    ai_is_spam = ?,
+                    ai_summary_ru = ?,
+                    ai_analyzed_at = ?,
+                    combined_score = ?
+                WHERE full_name = ?
+                """,
+                (ai_score, category, int(is_spam), summary_ru, now, combined, full_name),
+            )
+            await conn.commit()
+            return combined
         finally:
             await conn.close()
 

@@ -52,6 +52,7 @@ def test_prioritized_candidate_extraction():
 def test_backfill_web_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "database_path", tmp_path / "web_bf.db")
     monkeypatch.setattr(settings, "auto_sync_enabled", False)
+    monkeypatch.setattr(settings, "ai_enabled", False)
     with TestClient(app) as tc:
         assert tc.get("/backfill").status_code == 200
         st = tc.get("/api/backfill-status")

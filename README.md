@@ -11,7 +11,7 @@ Self-hostable catalog of **hidden-gem GitHub repositories (0–50 stars)** and *
 ## Features
 - **GH Archive Discovery:** Streams hourly `data.gharchive.org` event dumps (`PushEvent`, `ReleaseEvent`, `CreateEvent`), filtering out bots without burning GitHub Search API quotas.
 - **Batched GraphQL Enrichment & Fork Divergence:** Fetches README, license, topics, releases, CI workflows, and compares forks against upstream (`ahead_by` commits & upstream staleness).
-- **Quality-over-Stars Scoring (0–100):** Ranks projects by documentation, license, releases, CI, and fork improvements instead of star count.
+- **Quality-over-Stars Scoring (0–100) + Gemma 4 AI:** Ranks projects by engineering signals (`README`, `LICENSE`, `Releases`, `Tests`, CI, commit depth) and optionally blends 50/50 with local **Gemma 4** semantic scoring, categorization, and Russian summaries via [EdgeBridge AI](https://github.com) (`127.0.0.1:8080`).
 - **SEO-First Trilingual SSR Web UI (`RU` / `EN` / `中文`):** Server-rendered HTML, OpenGraph metadata, `hreflang`, `/topics/<tag>` landing pages, `/sitemap.xml`, `/robots.txt`, `/backfill`, and `/submit` for instant manual indexing.
 - **SQLite + FTS5 Storage:** Zero external DB dependencies, full-text search across repo names, descriptions, topics, and README excerpts.
 

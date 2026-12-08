@@ -15,6 +15,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "test_catalog.db"
     monkeypatch.setattr(settings, "database_path", db_file)
     monkeypatch.setattr(settings, "auto_sync_enabled", False)
+    monkeypatch.setattr(settings, "ai_enabled", False)
     with TestClient(app) as tc:
         yield tc
 

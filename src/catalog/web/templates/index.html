@@ -8,6 +8,7 @@
     <span>{{ t.stats_gems }}: <strong id="st-gems">{{ stats.hidden_gems }}</strong></span>
     <span>{{ t.stats_forks }}: <strong id="st-forks">{{ stats.living_forks }}</strong></span>
     <span>{{ t.stats_queue }}: <strong id="st-queue">{{ stats.queue_size }}</strong></span>
+    <span>{{ t.ai_analyzed }}: <strong id="st-ai">{{ stats.get("ai_analyzed", 0) }}</strong></span>
   </div>
   {% if sync_status %}
   {% set rl = sync_status.get("rate_limit", {}) %}
@@ -44,6 +45,18 @@
       </span>
       <span id="sync-error-box" class="badge badge-warn" style="{% if not sync_status.get('last_error') %}display:none;{% endif %}">{{ sync_status.get("last_error", "")[:80] }}</span>
     </div>
+    {% if ai_status %}
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; border-top: 1px solid var(--border); padding-top: 6px;" class="muted">
+      <span>
+        {{ t.ai_label }}:
+        <strong id="ai-state" class="{% if ai_status.get('state') == 'analyzing' %}badge badge-good{% elif ai_status.get('state') == 'error' %}badge badge-warn{% else %}badge{% endif %}">
+          {{ ai_status.get("state", "offline") }}
+        </strong>
+        <code id="ai-model">{{ ai_status.get("model") or "—" }}</code>
+      </span>
+      <span>{{ t.sync_step }}: <code id="ai-current">{{ ai_status.get("current_repo") or ai_status.get("last_repo") or "—" }}</code></span>
+    </div>
+    {% endif %}
   </div>
   <script>
   (function () {
@@ -125,6 +138,17 @@
         document.getElementById("st-gems").textContent = st.hidden_gems ?? 0;
         document.getElementById("st-forks").textContent = st.living_forks ?? 0;
         document.getElementById("st-queue").textContent = st.queue_size ?? 0;
+        const aiCntEl = document.getElementById("st-ai");
+        if (aiCntEl) aiCntEl.textContent = st.ai_analyzed ?? 0;
+
+        const ai = data.ai || {};
+        const aiStateEl = document.getElementById("ai-state");
+        if (aiStateEl) {
+          aiStateEl.textContent = ai.state || "offline";
+          aiStateEl.className = ai.state === "analyzing" ? "badge badge-good" : (ai.state === "error" ? "badge badge-warn" : "badge");
+          document.getElementById("ai-model").textContent = (ai.model ? ai.model + (ai.engine ? " · " + ai.engine : "") : "—");
+          document.getElementById("ai-current").textContent = ai.current_repo || (ai.last_repo ? ai.last_repo + " (" + ai.last_ai_score + "/10)" : "—");
+        }
 
         const stateEl = document.getElementById("sync-state");
         stateEl.textContent = stateLabels[currentState] || currentState;
@@ -175,9 +199,15 @@
 <form method="get" action="/" class="card" style="margin-bottom: 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
   <input type="hidden" name="lang" value="{{ lang }}">
   <input type="hidden" name="preset" value="{{ preset }}">
-  <input type="text" name="q" value="{{ q }}" placeholder="{{ t.search_placeholder }}" style="flex: 1 1 260px;">
-  <input type="text" name="language" value="{{ language }}" placeholder="{{ t.filter_language }}" style="width: 130px;">
-  <input type="number" name="min_score" value="{{ min_score|int }}" min="0" max="100" placeholder="{{ t.filter_min_score }}" style="width: 110px;">
+  <input type="text" name="q" value="{{ q }}" placeholder="{{ t.search_placeholder }}" style="flex: 1 1 240px;">
+  <input type="text" name="language" value="{{ language }}" placeholder="{{ t.filter_language }}" style="width: 120px;">
+  <select name="category" style="width: 150px;">
+    <option value="">{{ t.filter_all_categories }}</option>
+    {% for c in ai_categories %}
+    <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
+    {% endfor %}
+  </select>
+  <input type="number" name="min_score" value="{{ min_score|int }}" min="0" max="100" placeholder="{{ t.filter_min_score }}" style="width: 100px;">
   <button type="submit" class="btn btn-primary">{{ t.filter_btn }}</button>
 </form>
 
@@ -204,13 +234,16 @@
     <div>
       <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px;">
         <a href="/r/{{ r.full_name }}?lang={{ lang }}" style="font-weight: 600; word-break: break-word;">{{ r.full_name }}</a>
-        <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(r.quality_score) }}</span>
+        <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(r.combined_score or r.quality_score) }}</span>
       </div>
-      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ (r.description or r.readme_excerpt) | truncate(240) }}</p>
+      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ (r.ai_summary_ru or r.description or r.readme_excerpt) | truncate(240) }}</p>
     </div>
     <div>
       <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
         {% if r.stars <= 50 %}<span class="badge badge-good">{{ t.badge_gem }} · ★{{ r.stars }}</span>{% else %}<span class="badge">★{{ r.stars }}</span>{% endif %}
+        {% if r.ai_score is not none %}<span class="badge badge-accent">Gemma4: {{ "%.1f"|format(r.ai_score) }}/10</span>{% endif %}
+        {% if r.ai_category %}<span class="badge">{{ r.ai_category }}</span>{% endif %}
+        {% if r.ai_is_spam %}<span class="badge badge-warn">{{ t.ai_spam_badge }}</span>{% endif %}
         {% if r.language %}<span class="badge">{{ r.language }}</span>{% endif %}
         {% if r.is_fork %}<span class="badge badge-warn">{{ t.badge_fork }}{% if r.commits_ahead > 0 %} · {{ t.badge_ahead.format(n=r.commits_ahead) }}{% endif %}</span>{% endif %}
         {% if r.upstream_abandoned %}<span class="badge badge-warn">{{ t.badge_upstream_stale }}</span>{% endif %}
