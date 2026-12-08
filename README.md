@@ -2,11 +2,17 @@
 
 Self-hostable catalog of **hidden-gem GitHub repositories (0–50 stars)** and **living, diverged forks** that standard GitHub Search hides by default.
 
+## Why ForkScout?
+- **Quality over Stars:** Existing catalogs, trending pages, and package indexes rank by star count or downloads, burying solid 0–50 star projects. ForkScout scores repositories by engineering signals (`README`, `LICENSE`, `Topics`, `Releases`, CI workflows) regardless of popularity.
+- **Global Living-Fork Search:** Standard GitHub Search hides forks by default (`fork:false`), while existing fork tools only inspect forks of a *single* known repository. ForkScout indexes diverged, actively maintained forks (`commits_ahead > 0`, stale upstream) across all of GitHub in one searchable catalog.
+- **Zero-Quota Discovery + 180-Day Backfill Grid:** Streams hourly `data.gharchive.org` event dumps and includes a 180-day × 24-hour planner grid (`/backfill`) for random-order historical coverage without hitting GitHub Search API's 1,000-result cap.
+- **Built-in SEO Visibility Layer:** Server-rendered trilingual (`RU` / `EN` / `中文`) HTML pages with OpenGraph, `hreflang`, `/topics/<tag>`, and `sitemap.xml` help indexed 0-star projects and forks become discoverable in Google and Yandex.
+
 ## Features
 - **GH Archive Discovery:** Streams hourly `data.gharchive.org` event dumps (`PushEvent`, `ReleaseEvent`, `CreateEvent`), filtering out bots without burning GitHub Search API quotas.
 - **Batched GraphQL Enrichment & Fork Divergence:** Fetches README, license, topics, releases, CI workflows, and compares forks against upstream (`ahead_by` commits & upstream staleness).
 - **Quality-over-Stars Scoring (0–100):** Ranks projects by documentation, license, releases, CI, and fork improvements instead of star count.
-- **SEO-First Trilingual SSR Web UI (`RU` / `EN` / `中文`):** Server-rendered HTML, OpenGraph metadata, `hreflang`, `/topics/<tag>` landing pages, `/sitemap.xml`, `/robots.txt`, and `/submit` for instant manual indexing.
+- **SEO-First Trilingual SSR Web UI (`RU` / `EN` / `中文`):** Server-rendered HTML, OpenGraph metadata, `hreflang`, `/topics/<tag>` landing pages, `/sitemap.xml`, `/robots.txt`, `/backfill`, and `/submit` for instant manual indexing.
 - **SQLite + FTS5 Storage:** Zero external DB dependencies, full-text search across repo names, descriptions, topics, and README excerpts.
 
 ## Quick Start
@@ -26,6 +32,11 @@ gems-catalog enrich --batches 3
 
 # Start web server (http://127.0.0.1:8000)
 gems-catalog serve --port 8000
+
+# Optional: initialize and run the 180-day x 24h backfill calendar grid
+gems-catalog init-backfill --days 180
+gems-catalog backfill-step
+gems-catalog backfill-run --delay 5
 ```
 
 ## Configuration (`GEMS_*` environment variables)
