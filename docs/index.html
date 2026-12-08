@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ForkScout / HiddenGems — GitHub Catalog for 0-Star Gems &amp; Living Forks</title>
+  <meta name="description" content="Self-hostable search engine and catalog that surfaces quality 0-50 star GitHub repositories and actively maintained forks hidden by default GitHub Search.">
+  <meta property="og:title" content="ForkScout / HiddenGems — GitHub Catalog">
+  <meta property="og:description" content="Discover 0-50 star GitHub gems and diverged, actively maintained forks scored by documentation, license, releases, CI, and upstream divergence.">
+  <meta property="og:type" content="website">
+  <style>
+    :root { color-scheme: light dark; --bg: #fff; --card: #f8fafc; --text: #0f172a; --muted: #475569; --border: #e2e8f0; --accent: #2563eb; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0b1120; --card: #111827; --text: #f1f5f9; --muted: #94a3b8; --border: #1e293b; --accent: #60a5fa; }
+    }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 36px 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin: 18px 0; }
+    a { color: var(--accent); text-decoration: none; }
+    .btn { display: inline-block; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; }
+    pre { overflow-x: auto; padding: 14px; border-radius: 8px; background: var(--card); border: 1px solid var(--border); }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>ForkScout / HiddenGems</h1>
+    <p class="muted">
+      <strong>EN:</strong> Self-hostable catalog of quality 0–50 star GitHub repositories and living diverged forks hidden by default GitHub Search.<br>
+      <strong>RU:</strong> Самохостимый каталог качественных GitHub-репозиториев с 0–50 звёздами и живых допиленных форков, скрытых стандартным поиском GitHub.<br>
+      <strong>中文:</strong> 可自托管的 GitHub 隐藏宝藏项目（0–50 星）与活跃改进版 Fork 目录。
+    </p>
+    <p><a class="btn" href="https://github.com/LeonidYasin/github-gems-catalog">View on GitHub &rarr;</a></p>
+
+    <section class="card">
+      <h2>Why ForkScout?</h2>
+      <ul>
+        <li><strong>GH Archive Discovery:</strong> Streams hourly <code>data.gharchive.org</code> dumps (<code>PushEvent</code>, <code>ReleaseEvent</code>, <code>CreateEvent</code>) without Search API 1,000-result caps.</li>
+        <li><strong>Living Fork Detection:</strong> Compares forks against upstream (<code>commits_ahead</code> &amp; parent staleness &gt; 30 days).</li>
+        <li><strong>Quality-over-Stars Scoring (0–100):</strong> Evaluates README depth, description, topics, license, releases, CI workflows, and fork divergence.</li>
+        <li><strong>Trilingual SEO-First SSR:</strong> Server-rendered HTML in Russian, English, and Chinese with <code>sitemap.xml</code>, <code>hreflang</code>, and instant <code>/submit</code>.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Quick Start</h2>
+      <pre>git clone https://github.com/LeonidYasin/github-gems-catalog.git
+cd github-gems-catalog
+pip install -e ".[dev]"
+PYTHONPATH=src python3 -m catalog.cli serve --port 8000</pre>
+    </section>
+  </main>
+</body>
+</html>
