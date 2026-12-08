@@ -86,9 +86,13 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
                 if rec.quality_score >= settings.min_quality_score:
                     await db.upsert_repository(rec)
                     saved += 1
+            status["last_saved"] = saved
+            status["rate_limit"] = dict(LAST_RATE_LIMIT)
             if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
                 status["state"] = "quota_cap"
                 break
+            if settings.auto_sync_batch_pause_seconds > 0:
+                await asyncio.sleep(settings.auto_sync_batch_pause_seconds)
 
         if status["state"] != "quota_cap":
             status["state"] = "idle"
@@ -110,7 +114,12 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
 async def _auto_sync_loop(db: CatalogDB, status: dict[str, Any]) -> None:
     while True:
         await _run_sync_once(db, status)
-        delay = max(30, settings.auto_sync_interval_seconds)
+        if status.get("state") == "quota_cap":
+            delay = 300
+        elif (await db.get_stats())["queue_size"] > 0 or status.get("pending_slots", 0) > 0:
+            delay = 2
+        else:
+            delay = max(30, settings.auto_sync_interval_seconds)
         next_dt = datetime.now(timezone.utc) + timedelta(seconds=delay)
         status["next_run_at"] = next_dt.isoformat()
         await asyncio.sleep(delay)
