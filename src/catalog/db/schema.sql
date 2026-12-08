@@ -66,3 +66,17 @@ CREATE TABLE IF NOT EXISTS ingestion_queue (
 );
 
 CREATE INDEX IF NOT EXISTS idx_queue_priority ON ingestion_queue(priority DESC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS backfill_grid (
+    hour_key TEXT PRIMARY KEY,
+    day_date TEXT NOT NULL,
+    hour_utc INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    candidates_found INTEGER NOT NULL DEFAULT 0,
+    candidates_queued INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    processed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_backfill_status ON backfill_grid(status, day_date DESC);

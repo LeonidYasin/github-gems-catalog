@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ t.backfill_title }} — {{ app_name }}{% endblock %}
+{% block content %}
+<style>
+  .cal-grid { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
+  .cal-row { display: grid; grid-template-columns: 96px repeat(24, minmax(14px, 1fr)); gap: 3px; align-items: center; }
+  .cal-day { font-size: 0.78rem; color: var(--muted); font-family: monospace; }
+  .cal-cell { height: 14px; border-radius: 3px; border: 1px solid var(--border); }
+  .st-pending { background: transparent; }
+  .st-in_progress { background: var(--accent); }
+  .st-done { background: var(--good); border-color: transparent; }
+  .st-failed { background: #dc2626; border-color: transparent; }
+</style>
+
+<section class="card" style="margin-bottom: 18px;">
+  <h1 style="margin-top: 0;">{{ t.backfill_title }}</h1>
+  <p class="muted">{{ t.backfill_desc }}</p>
+  <div style="display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.9rem; margin-bottom: 12px;">
+    <span>Total: <strong>{{ cal.summary.total_slots }}</strong></span>
+    <span>Done: <strong style="color: var(--good);">{{ cal.summary.done }}</strong> ({{ cal.summary.percent_done }}%)</span>
+    <span>Pending: <strong>{{ cal.summary.pending }}</strong></span>
+    <span>In Progress: <strong>{{ cal.summary.in_progress }}</strong></span>
+    <span>Failed: <strong>{{ cal.summary.failed }}</strong></span>
+    <span>Candidates Queued: <strong>{{ cal.summary.total_candidates_queued }}</strong></span>
+  </div>
+  <pre style="margin: 0;"># Initialize grid (already safe/idempotent, no downloads):
+PYTHONPATH=src python3 -m catalog.cli init-backfill --days 180
+
+# Process 1 random archive slot:
+PYTHONPATH=src python3 -m catalog.cli backfill-step
+
+# Or run continuously until grid is complete:
+PYTHONPATH=src python3 -m catalog.cli backfill-run --delay 5</pre>
+</section>
+
+<section class="card">
+  <div style="display: flex; gap: 12px; font-size: 0.8rem; margin-bottom: 12px;" class="muted">
+    <span>⬜ pending</span>
+    <span>🟩 done</span>
+    <span>🟦 in_progress</span>
+    <span>🟥 failed</span>
+  </div>
+  <div class="cal-grid">
+    <div class="cal-row">
+      <span class="cal-day">UTC Hour</span>
+      {% for h in range(24) %}
+      <span class="cal-day" style="text-align: center;">{{ "%02d"|format(h) }}</span>
+      {% endfor %}
+    </div>
+    {% for row in cal.days %}
+    <div class="cal-row">
+      <span class="cal-day">{{ row.day }}</span>
+      {% for cell in row.hours %}
+      <span class="cal-cell st-{{ cell.status }}"
+            title="{{ cell.day_date }} {{ '%02d'|format(cell.hour_utc) }}:00Z | {{ cell.status }} | found={{ cell.candidates_found }}, queued={{ cell.candidates_queued }}"></span>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

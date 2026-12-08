@@ -408,17 +408,32 @@ async def api_sync_status(request: Request) -> JSONResponse:
     return JSONResponse({"sync": sync, "stats": stats})
 
 
+async def backfill_page(request: Request) -> HTMLResponse:
+    lang = request.query_params.get("lang")
+    cal = await get_db(request).get_backfill_calendar()
+    ctx = _base_context(request, lang)
+    ctx["cal"] = cal
+    return _render_with_lang_cookie("backfill.html", ctx, lang)
+
+
+async def api_backfill_status(request: Request) -> JSONResponse:
+    cal = await get_db(request).get_backfill_calendar()
+    return JSONResponse(cal["summary"])
+
+
 routes = [
     Route("/", catalog_home, methods=["GET"]),
     Route("/r/{owner}/{name}", repo_detail, methods=["GET"]),
     Route("/topics/{topic}", topic_page, methods=["GET"]),
     Route("/submit", submit_get, methods=["GET"]),
     Route("/submit", submit_post, methods=["POST"]),
+    Route("/backfill", backfill_page, methods=["GET"]),
     Route("/about", about_page, methods=["GET"]),
     Route("/help", help_page, methods=["GET"]),
     Route("/readme", readme_page, methods=["GET"]),
     Route("/api/repos", api_repos, methods=["GET"]),
     Route("/api/sync-status", api_sync_status, methods=["GET"]),
+    Route("/api/backfill-status", api_backfill_status, methods=["GET"]),
     Route("/sitemap.xml", sitemap, methods=["GET"]),
     Route("/robots.txt", robots, methods=["GET"]),
 ]

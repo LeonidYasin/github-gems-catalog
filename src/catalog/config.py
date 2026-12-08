@@ -19,6 +19,7 @@ class Settings:
     auto_sync_enabled: bool = os.getenv("GEMS_AUTO_SYNC_ENABLED", "true").lower() in {"1", "true", "yes"}
     auto_sync_interval_seconds: int = int(os.getenv("GEMS_AUTO_SYNC_INTERVAL_SECONDS", "1800"))
     auto_sync_batches: int = int(os.getenv("GEMS_AUTO_SYNC_BATCHES", "3"))
+    backfill_days: int = int(os.getenv("GEMS_BACKFILL_DAYS", "180"))
 
 
 settings = Settings()

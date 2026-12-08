@@ -18,10 +18,11 @@ def is_bot_actor(login: str) -> bool:
     return any(b in low for b in BOT_SUBSTRINGS)
 
 
-def extract_candidates_from_lines(lines: Iterable[str]) -> list[str]:
-    """Filter NDJSON GH Archive event lines into deduplicated owner/repo names."""
-    seen: set[str] = set()
-    ordered: list[str] = []
+def extract_prioritized_candidates_from_lines(
+    lines: Iterable[str],
+) -> list[tuple[str, int]]:
+    """Extract (owner/repo, priority) pairs: Release=10, multi-commit Push=5, single Push=1."""
+    best_prio: dict[str, int] = {}
 
     for raw in lines:
         raw = raw.strip()
@@ -41,19 +42,34 @@ def extract_candidates_from_lines(lines: Iterable[str]) -> list[str]:
             continue
 
         payload = ev.get("payload") or {}
-        if ev_type == "PushEvent" and (payload.get("size") or 0) < 1:
-            continue
-        if ev_type == "CreateEvent" and payload.get("ref_type") not in {"repository", "tag"}:
-            continue
+        if ev_type == "ReleaseEvent":
+            prio = 10
+        elif ev_type == "CreateEvent":
+            ref_type = payload.get("ref_type")
+            if ref_type == "tag":
+                prio = 8
+            elif ref_type == "repository":
+                prio = 3
+            else:
+                continue
+        else:
+            size = payload.get("size") or 0
+            if size < 1:
+                continue
+            prio = 5 if size >= 2 else 1
 
         repo_name = (ev.get("repo") or {}).get("name", "")
-        if "/" not in repo_name or repo_name in seen:
+        if "/" not in repo_name:
             continue
+        if prio > best_prio.get(repo_name, 0):
+            best_prio[repo_name] = prio
 
-        seen.add(repo_name)
-        ordered.append(repo_name)
+    return list(best_prio.items())
 
-    return ordered
+
+def extract_candidates_from_lines(lines: Iterable[str]) -> list[str]:
+    """Filter NDJSON GH Archive event lines into deduplicated owner/repo names."""
+    return [name for name, _ in extract_prioritized_candidates_from_lines(lines)]
 
 
 def gharchive_url_for_hour(dt: datetime) -> str:

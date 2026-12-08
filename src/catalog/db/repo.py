@@ -6,7 +6,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -351,5 +351,160 @@ class CatalogDB:
                 "abandoned_upstream_forks": row["abandoned_upstream_forks"] or 0,
                 "queue_size": q_row["cnt"] or 0,
             }
+        finally:
+            await conn.close()
+
+    async def enqueue_prioritized_candidates(
+        self, candidates: list[tuple[str, int]], source: str = "backfill"
+    ) -> int:
+        if not candidates:
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        conn = await self.connect()
+        try:
+            before = conn.total_changes
+            await conn.executemany(
+                """
+                INSERT INTO ingestion_queue (full_name, source, priority, attempts, created_at)
+                VALUES (?, ?, ?, 0, ?)
+                ON CONFLICT(full_name) DO UPDATE SET
+                    priority = MAX(ingestion_queue.priority, excluded.priority)
+                """,
+                [(name.strip(), source, prio, now) for name, prio in candidates if "/" in name],
+            )
+            await conn.commit()
+            return conn.total_changes - before
+        finally:
+            await conn.close()
+
+    async def init_backfill_grid(
+        self, days: int = 180, end_dt: datetime | None = None
+    ) -> int:
+        """Populate days x 24h calendar slots (idempotent)."""
+        anchor = (end_dt or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        end_hour = anchor.replace(minute=0, second=0, microsecond=0) - timedelta(hours=3)
+        total_hours = max(1, days) * 24
+        rows: list[tuple[str, str, int]] = []
+        for offset in range(total_hours):
+            slot_dt = end_hour - timedelta(hours=offset)
+            hour_key = f"{slot_dt:%Y-%m-%d}-{slot_dt.hour}"
+            day_date = f"{slot_dt:%Y-%m-%d}"
+            rows.append((hour_key, day_date, slot_dt.hour))
+
+        conn = await self.connect()
+        try:
+            before = conn.total_changes
+            await conn.executemany(
+                """
+                INSERT OR IGNORE INTO backfill_grid (hour_key, day_date, hour_utc, status)
+                VALUES (?, ?, ?, 'pending')
+                """,
+                rows,
+            )
+            await conn.commit()
+            return conn.total_changes - before
+        finally:
+            await conn.close()
+
+    async def pick_random_pending_slot(self) -> dict[str, Any] | None:
+        """Atomically pick one random pending slot and mark it in_progress."""
+        conn = await self.connect()
+        try:
+            cur = await conn.execute(
+                """
+                SELECT hour_key, day_date, hour_utc, attempts
+                FROM backfill_grid
+                WHERE status = 'pending'
+                ORDER BY RANDOM()
+                LIMIT 1
+                """
+            )
+            row = await cur.fetchone()
+            if not row:
+                return None
+            await conn.execute(
+                """
+                UPDATE backfill_grid
+                SET status = 'in_progress', attempts = attempts + 1
+                WHERE hour_key = ?
+                """,
+                (row["hour_key"],),
+            )
+            await conn.commit()
+            return dict(row)
+        finally:
+            await conn.close()
+
+    async def mark_backfill_slot(
+        self,
+        hour_key: str,
+        status: str,
+        candidates_found: int = 0,
+        candidates_queued: int = 0,
+        last_error: str = "",
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        conn = await self.connect()
+        try:
+            await conn.execute(
+                """
+                UPDATE backfill_grid
+                SET status = ?,
+                    candidates_found = ?,
+                    candidates_queued = ?,
+                    last_error = ?,
+                    processed_at = ?
+                WHERE hour_key = ?
+                """,
+                (status, candidates_found, candidates_queued, last_error, now, hour_key),
+            )
+            await conn.commit()
+        finally:
+            await conn.close()
+
+    async def get_backfill_calendar(self) -> dict[str, Any]:
+        """Return summary counts and day-by-24h matrix for UI calendar."""
+        conn = await self.connect()
+        try:
+            summary_cur = await conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_slots,
+                    SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
+                    SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END) AS in_progress,
+                    SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                    SUM(candidates_found) AS total_candidates_found,
+                    SUM(candidates_queued) AS total_candidates_queued
+                FROM backfill_grid
+                """
+            )
+            s = dict(await summary_cur.fetchone())
+            total = s["total_slots"] or 0
+            done = s["done"] or 0
+            s["done"] = done
+            s["pending"] = s["pending"] or 0
+            s["in_progress"] = s["in_progress"] or 0
+            s["failed"] = s["failed"] or 0
+            s["total_candidates_found"] = s["total_candidates_found"] or 0
+            s["total_candidates_queued"] = s["total_candidates_queued"] or 0
+            s["percent_done"] = round((done / total) * 100, 2) if total else 0.0
+
+            cur = await conn.execute(
+                """
+                SELECT hour_key, day_date, hour_utc, status, candidates_found, candidates_queued
+                FROM backfill_grid
+                ORDER BY day_date DESC, hour_utc ASC
+                """
+            )
+            rows = await cur.fetchall()
+            days_map: dict[str, list[dict[str, Any]]] = {}
+            for r in rows:
+                days_map.setdefault(r["day_date"], []).append(dict(r))
+
+            calendar = [
+                {"day": day, "hours": hours} for day, hours in days_map.items()
+            ]
+            return {"summary": s, "days": calendar}
         finally:
             await conn.close()
