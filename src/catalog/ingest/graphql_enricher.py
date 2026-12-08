@@ -349,22 +349,29 @@ async def _enrich_graphql_slugs(
         return []
 
     data = payload.get("data") or {}
-    records: list[RepositoryRecord] = []
+    nodes_with_forks: list[tuple[dict[str, Any], asyncio.Task[int] | None]] = []
     for idx in range(len(slugs)):
         node = data.get(f"r{idx}")
         if not node:
             continue
-        ahead_by = 0
+        fork_task = None
         if node.get("isFork") and node.get("parent"):
             parent = node["parent"]
-            ahead_by = await fetch_fork_ahead_by(
-                client,
-                parent.get("nameWithOwner", ""),
-                (parent.get("defaultBranchRef") or {}).get("name", ""),
-                (node.get("owner") or {}).get("login", ""),
-                (node.get("defaultBranchRef") or {}).get("name", ""),
-                headers,
+            fork_task = asyncio.create_task(
+                fetch_fork_ahead_by(
+                    client,
+                    parent.get("nameWithOwner", ""),
+                    (parent.get("defaultBranchRef") or {}).get("name", ""),
+                    (node.get("owner") or {}).get("login", ""),
+                    (node.get("defaultBranchRef") or {}).get("name", ""),
+                    headers,
+                )
             )
+        nodes_with_forks.append((node, fork_task))
+
+    records: list[RepositoryRecord] = []
+    for node, fork_task in nodes_with_forks:
+        ahead_by = await fork_task if fork_task is not None else 0
         rec = node_to_record(node, commits_ahead=ahead_by)
         if rec is not None:
             records.append(rec)
