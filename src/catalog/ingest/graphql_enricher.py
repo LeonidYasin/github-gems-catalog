@@ -301,7 +301,7 @@ async def enrich_batch(
 
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=30.0)
+        client = httpx.AsyncClient(timeout=60.0)
 
     try:
         if not token:
@@ -312,42 +312,63 @@ async def enrich_batch(
                     results.append(rec)
             return results
 
-        query = build_batch_query(slugs)
+        return await _enrich_graphql_slugs(client, slugs, headers)
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def _enrich_graphql_slugs(
+    client: httpx.AsyncClient,
+    slugs: list[tuple[str, str]],
+    headers: dict[str, str],
+) -> list[RepositoryRecord]:
+    """Query GraphQL for slugs, bisecting on malformed/5xx payloads."""
+    if not slugs:
+        return []
+
+    query = build_batch_query(slugs)
+    try:
         resp = await client.post(
             GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
         )
         if resp.status_code in {502, 503, 504}:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.5)
             resp = await client.post(
                 GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
             )
         _update_rate_limit(resp.headers)
         resp.raise_for_status()
-        data = resp.json().get("data") or {}
+        payload = resp.json()
+    except (ValueError, httpx.HTTPError):
+        if len(slugs) > 1:
+            mid = len(slugs) // 2
+            left = await _enrich_graphql_slugs(client, slugs[:mid], headers)
+            right = await _enrich_graphql_slugs(client, slugs[mid:], headers)
+            return [*left, *right]
+        return []
 
-        records: list[RepositoryRecord] = []
-        for idx in range(len(slugs)):
-            node = data.get(f"r{idx}")
-            if not node:
-                continue
-            ahead_by = 0
-            if node.get("isFork") and node.get("parent"):
-                parent = node["parent"]
-                ahead_by = await fetch_fork_ahead_by(
-                    client,
-                    parent.get("nameWithOwner", ""),
-                    (parent.get("defaultBranchRef") or {}).get("name", ""),
-                    (node.get("owner") or {}).get("login", ""),
-                    (node.get("defaultBranchRef") or {}).get("name", ""),
-                    headers,
-                )
-            rec = node_to_record(node, commits_ahead=ahead_by)
-            if rec is not None:
-                records.append(rec)
-        return records
-    finally:
-        if owns_client:
-            await client.aclose()
+    data = payload.get("data") or {}
+    records: list[RepositoryRecord] = []
+    for idx in range(len(slugs)):
+        node = data.get(f"r{idx}")
+        if not node:
+            continue
+        ahead_by = 0
+        if node.get("isFork") and node.get("parent"):
+            parent = node["parent"]
+            ahead_by = await fetch_fork_ahead_by(
+                client,
+                parent.get("nameWithOwner", ""),
+                (parent.get("defaultBranchRef") or {}).get("name", ""),
+                (node.get("owner") or {}).get("login", ""),
+                (node.get("defaultBranchRef") or {}).get("name", ""),
+                headers,
+            )
+        rec = node_to_record(node, commits_ahead=ahead_by)
+        if rec is not None:
+            records.append(rec)
+    return records
 
 
 async def _enrich_single_rest(

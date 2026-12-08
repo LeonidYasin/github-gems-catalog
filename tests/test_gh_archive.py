@@ -43,6 +43,18 @@ def test_extract_candidates_filters_bots_and_empty_pushes():
         json.dumps(
             {
                 "type": "PushEvent",
+                "actor": {"login": "charlie"},
+                "repo": {"name": "charlie/modern-push"},
+                "payload": {
+                    "ref": "refs/heads/main",
+                    "head": "cfdb7475edda0a70f00aea44be65b6b16f749963",
+                    "before": "679e889809570ae8b1ba28c2daf3c9ec60ac8a74",
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "type": "PushEvent",
                 "actor": {"login": "alice"},
                 "repo": {"name": "alice/real-tool"},
                 "payload": {"size": 1},
@@ -51,7 +63,7 @@ def test_extract_candidates_filters_bots_and_empty_pushes():
         "not-valid-json",
     ]
     result = extract_candidates_from_lines(lines)
-    assert result == ["alice/real-tool", "bob/forked-app"]
+    assert result == ["alice/real-tool", "bob/forked-app", "charlie/modern-push"]
 
 
 def test_parse_github_repo_slug():

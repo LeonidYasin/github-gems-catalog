@@ -53,10 +53,17 @@ def extract_prioritized_candidates_from_lines(
             else:
                 continue
         else:
-            size = payload.get("size") or 0
-            if size < 1:
-                continue
-            prio = 5 if size >= 2 else 1
+            size = payload.get("size")
+            if size is not None:
+                if size < 1:
+                    continue
+                prio = 5 if size >= 2 else 1
+            else:
+                head = payload.get("head") or ""
+                before = payload.get("before") or ""
+                if not head or head == before or set(head) == {"0"}:
+                    continue
+                prio = 2
 
         repo_name = (ev.get("repo") or {}).get("name", "")
         if "/" not in repo_name:

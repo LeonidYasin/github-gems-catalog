@@ -4,39 +4,124 @@
   <h1 style="margin: 0 0 6px 0;">{% if topic %}{{ t.topic_heading }}: #{{ topic }}{% else %}{{ t.site_title }}{% endif %}</h1>
   <p class="muted" style="margin: 0 0 14px 0;">{{ t.site_tagline }}</p>
   <div style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.85rem; margin-bottom: 10px;" class="muted">
-    <span>{{ t.stats_total }}: <strong>{{ stats.total }}</strong></span>
-    <span>{{ t.stats_gems }}: <strong>{{ stats.hidden_gems }}</strong></span>
-    <span>{{ t.stats_forks }}: <strong>{{ stats.living_forks }}</strong></span>
-    <span>{{ t.stats_queue }}: <strong>{{ stats.queue_size }}</strong></span>
+    <span>{{ t.stats_total }}: <strong id="st-total">{{ stats.total }}</strong></span>
+    <span>{{ t.stats_gems }}: <strong id="st-gems">{{ stats.hidden_gems }}</strong></span>
+    <span>{{ t.stats_forks }}: <strong id="st-forks">{{ stats.living_forks }}</strong></span>
+    <span>{{ t.stats_queue }}: <strong id="st-queue">{{ stats.queue_size }}</strong></span>
   </div>
   {% if sync_status %}
   {% set rl = sync_status.get("rate_limit", {}) %}
   {% set st = sync_status.get("state", "idle") %}
-  <div class="card" style="padding: 10px 14px; font-size: 0.84rem; display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
-    <span>
-      {{ t.sync_label }}:
-      <strong class="{% if st == 'running' %}badge badge-accent{% elif st == 'error' %}badge badge-warn{% endif %}">
-        {{ t.get("sync_state_" ~ st, st) }}
-      </strong>
-    </span>
-    {% if sync_status.get("current_archive") %}
-    <span class="muted">
-      {{ t.sync_archive }}: <code>{{ sync_status.current_archive }}</code>
-      — {{ t.sync_archive_progress.format(checked=sync_status.get("archive_checked", 0), total=sync_status.get("archive_queued", 0), left=stats.queue_size) }}
-    </span>
-    {% endif %}
-    {% if sync_status.get("next_archive") %}
-    <span class="muted">{{ t.sync_next_archive }}: <code>{{ sync_status.next_archive }}</code> ({{ sync_status.get("pending_slots", 0) }})</span>
-    {% endif %}
-    <span class="muted">
-      {{ t.sync_api_left }}:
-      <strong>{{ rl.get("remaining", 5000) }} / {{ rl.get("limit", 5000) }}</strong>
-      ({{ rl.get("used_pct", 0) }}% / max {{ sync_status.get("max_hourly_usage_pct", 45) }}%)
-    </span>
-    {% if sync_status.get("next_run_at") %}
-    <span class="muted">{{ t.sync_next }}: <code>{{ sync_status.next_run_at[:19].replace("T", " ") }}Z</code></span>
-    {% endif %}
+  <div id="live-sync-panel" class="card" style="padding: 10px 14px; font-size: 0.84rem; display: flex; flex-direction: column; gap: 6px;">
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;">
+      <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
+        <span>
+          <span id="sync-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;background:{% if st == 'running' %}var(--good){% elif st == 'error' %}#dc2626{% else %}var(--accent){% endif %};"></span>
+          {{ t.sync_label }}:
+          <strong id="sync-state" class="{% if st == 'running' %}badge badge-good{% elif st == 'error' %}badge badge-warn{% else %}badge badge-accent{% endif %}">
+            {{ t.get("sync_state_" ~ st, st) }}
+          </strong>
+        </span>
+        <span class="muted">{{ t.sync_step }}: <code id="sync-step">{{ sync_status.get("current_step", "") }}</code></span>
+        <span class="muted">{{ t.sync_next }}: <strong id="sync-countdown">—</strong></span>
+      </div>
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <span class="muted" style="font-size: 0.78rem;">{{ t.sync_autorefresh }}</span>
+        <a id="refresh-cards-btn" href="{{ request.url }}" class="btn" style="padding: 3px 9px; font-size: 0.78rem;">{{ t.sync_refresh_list }} <span id="new-delta"></span></a>
+      </div>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;" class="muted">
+      <span>
+        {{ t.sync_archive }}: <code id="sync-archive">{{ sync_status.get("current_archive") or "—" }}</code>
+        — <span id="sync-archive-prog">{{ t.sync_archive_progress.format(checked=sync_status.get("archive_checked", 0), total=sync_status.get("archive_queued", 0), left=stats.queue_size) }}</span>
+      </span>
+      <span>{{ t.sync_next_archive }}: <code id="sync-next-archive">{{ sync_status.get("next_archive") or "—" }}</code> (<span id="sync-pending-slots">{{ sync_status.get("pending_slots", 0) }}</span>)</span>
+      <span>
+        {{ t.sync_api_left }}:
+        <strong id="sync-api-left">{{ rl.get("remaining", 5000) }} / {{ rl.get("limit", 5000) }}</strong>
+        (<span id="sync-api-pct">{{ rl.get("used_pct", 0) }}</span>% / max {{ sync_status.get("max_hourly_usage_pct", 45) }}%)
+      </span>
+      <span id="sync-error-box" class="badge badge-warn" style="{% if not sync_status.get('last_error') %}display:none;{% endif %}">{{ sync_status.get("last_error", "")[:80] }}</span>
+    </div>
   </div>
+  <script>
+  (function () {
+    const initialTotal = {{ stats.total }};
+    let nextRunIso = {{ (sync_status.get("next_run_at") or "") | tojson }};
+    let currentState = {{ st | tojson }};
+    const stateLabels = {
+      running: {{ t.sync_state_running | tojson }},
+      idle: {{ t.sync_state_idle | tojson }},
+      quota_cap: {{ t.sync_state_quota_cap | tojson }},
+      disabled: {{ t.sync_state_disabled | tojson }},
+      error: {{ t.sync_state_error | tojson }}
+    };
+    const progTpl = {{ t.sync_archive_progress | tojson }};
+
+    function updateCountdown() {
+      const el = document.getElementById("sync-countdown");
+      if (!el) return;
+      if (currentState === "running") { el.textContent = "0s (active)"; return; }
+      if (!nextRunIso) { el.textContent = "—"; return; }
+      const diff = Math.max(0, Math.ceil((Date.parse(nextRunIso) - Date.now()) / 1000));
+      el.textContent = diff + "s";
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/sync-status");
+        if (!res.ok) return;
+        const data = await res.json();
+        const s = data.sync || {};
+        const st = data.stats || {};
+        currentState = s.state || "idle";
+        nextRunIso = s.next_run_at || "";
+
+        document.getElementById("st-total").textContent = st.total ?? 0;
+        document.getElementById("st-gems").textContent = st.hidden_gems ?? 0;
+        document.getElementById("st-forks").textContent = st.living_forks ?? 0;
+        document.getElementById("st-queue").textContent = st.queue_size ?? 0;
+
+        const stateEl = document.getElementById("sync-state");
+        stateEl.textContent = stateLabels[currentState] || currentState;
+        stateEl.className = currentState === "running" ? "badge badge-good" : (currentState === "error" ? "badge badge-warn" : "badge badge-accent");
+        document.getElementById("sync-dot").style.background = currentState === "running" ? "var(--good)" : (currentState === "error" ? "#dc2626" : "var(--accent)");
+        document.getElementById("sync-step").textContent = s.current_step || "—";
+        document.getElementById("sync-archive").textContent = s.current_archive || "—";
+        document.getElementById("sync-archive-prog").textContent = progTpl
+          .replace("{checked}", s.archive_checked ?? 0)
+          .replace("{total}", s.archive_queued ?? 0)
+          .replace("{left}", st.queue_size ?? 0);
+        document.getElementById("sync-next-archive").textContent = s.next_archive || "—";
+        document.getElementById("sync-pending-slots").textContent = s.pending_slots ?? 0;
+
+        const rl = s.rate_limit || {};
+        document.getElementById("sync-api-left").textContent = (rl.remaining ?? 5000) + " / " + (rl.limit ?? 5000);
+        document.getElementById("sync-api-pct").textContent = rl.used_pct ?? 0;
+
+        const errBox = document.getElementById("sync-error-box");
+        if (s.last_error) {
+          errBox.style.display = "inline-block";
+          errBox.textContent = s.last_error.slice(0, 80);
+        } else {
+          errBox.style.display = "none";
+        }
+
+        const delta = (st.total ?? initialTotal) - initialTotal;
+        const deltaEl = document.getElementById("new-delta");
+        if (delta > 0) {
+          deltaEl.textContent = "(+" + delta + ")";
+          document.getElementById("refresh-cards-btn").classList.add("btn-primary");
+        }
+        updateCountdown();
+      } catch (_) {}
+    }
+
+    updateCountdown();
+    setInterval(updateCountdown, 1000);
+    setInterval(pollStatus, 2000);
+  })();
+  </script>
   {% endif %}
 </section>
 

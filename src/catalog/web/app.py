@@ -42,6 +42,7 @@ def get_db(request: Request) -> CatalogDB:
 async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
     """Fetch GH Archive / backfill candidates and enrich within hourly API quota cap."""
     status["state"] = "running"
+    status["current_step"] = "checking_queue"
     status["last_run_at"] = datetime.now(timezone.utc).isoformat()
     try:
         stats = await db.get_stats()
@@ -50,6 +51,7 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
         if stats["queue_size"] == 0:
             target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
             archive_key = f"{target_hour:%Y-%m-%d}-{target_hour.hour}"
+            status["current_step"] = f"downloading {archive_key}"
             candidates = await fetch_gharchive_hour(target_hour)
             fresh_q = await db.enqueue_candidates(
                 candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
@@ -61,6 +63,7 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
                 queued_now += fresh_q
             elif settings.auto_sync_backfill:
                 preferred = status.get("next_archive") or None
+                status["current_step"] = f"downloading {preferred or 'random archive'}"
                 bf_res = await run_one_random_backfill_slot(
                     db, preferred_hour_key=preferred
                 )
@@ -72,13 +75,15 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
                     queued_now += bf_q
 
         saved = 0
-        for _ in range(settings.auto_sync_batches):
+        for batch_idx in range(1, settings.auto_sync_batches + 1):
             if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
                 status["state"] = "quota_cap"
+                status["current_step"] = "hourly_quota_cap"
                 break
             slugs = await db.pop_candidates(limit=settings.graphql_batch_size)
             if not slugs:
                 break
+            status["current_step"] = f"enriching batch {batch_idx}/{settings.auto_sync_batches} ({len(slugs)} repos)"
             records = await enrich_batch(slugs, token=settings.github_token)
             await db.mark_checked(slugs)
             status["archive_checked"] = int(status.get("archive_checked", 0)) + len(slugs)
@@ -90,12 +95,14 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
             status["rate_limit"] = dict(LAST_RATE_LIMIT)
             if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
                 status["state"] = "quota_cap"
+                status["current_step"] = "hourly_quota_cap"
                 break
             if settings.auto_sync_batch_pause_seconds > 0:
                 await asyncio.sleep(settings.auto_sync_batch_pause_seconds)
 
         if status["state"] != "quota_cap":
             status["state"] = "idle"
+            status["current_step"] = "waiting_next_cycle"
         cal = await db.get_backfill_calendar()
         status["pending_slots"] = cal["summary"]["pending"]
         if settings.auto_sync_backfill:
@@ -107,6 +114,7 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
     except Exception as exc:
         logger.warning("Auto-sync cycle failed: %s", exc)
         status["state"] = "error"
+        status["current_step"] = "error"
         status["last_error"] = str(exc)
         status["rate_limit"] = dict(LAST_RATE_LIMIT)
 
@@ -135,6 +143,7 @@ async def lifespan(app: Starlette):
         "interval_seconds": settings.auto_sync_interval_seconds,
         "max_hourly_usage_pct": settings.api_max_hourly_usage_pct,
         "state": "idle" if settings.auto_sync_enabled else "disabled",
+        "current_step": "starting" if settings.auto_sync_enabled else "disabled",
         "current_archive": "",
         "archive_queued": 0,
         "archive_checked": 0,
