@@ -47,9 +47,19 @@
   </div>
   {% endif %}
 
-  {% if repo.readme_excerpt %}
+  {% if repo.readme_text %}
+  <h3>README.md</h3>
+  <pre style="white-space: pre-wrap; word-break: break-word;">{{ repo.readme_text }}</pre>
+  {% elif repo.readme_excerpt %}
   <h3>{{ t.detail_readme_excerpt }}</h3>
   <p class="card" style="margin: 0;">{{ repo.readme_excerpt }}</p>
+  {% endif %}
+
+  {% if repo.docs %}
+  {% for doc_name, doc_body in repo.docs.items() %}
+  <h3>{{ doc_name }}</h3>
+  <pre style="white-space: pre-wrap; word-break: break-word;">{{ doc_body }}</pre>
+  {% endfor %}
   {% endif %}
 
   {% if repo.score_breakdown %}

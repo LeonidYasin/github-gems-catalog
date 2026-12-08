@@ -37,6 +37,8 @@ async def test_db_search_and_fork_filters(tmp_path: Path):
             has_releases=True,
             latest_release_tag="v0.2.0",
             topics=["cli", "backup"],
+            readme_text="# Full README\nFull untrimmed documentation.",
+            docs={"CHANGELOG.md": "## v0.2.0\nAdded streaming"},
             quality_score=80.0,
         )
     )
@@ -61,6 +63,8 @@ async def test_db_search_and_fork_filters(tmp_path: Path):
     items, total = await db.search_repositories(q="backup")
     assert total == 1
     assert items[0]["full_name"] == "alice/zero-star-cli"
+    assert items[0]["readme_text"] == "# Full README\nFull untrimmed documentation."
+    assert items[0]["docs"] == {"CHANGELOG.md": "## v0.2.0\nAdded streaming"}
 
     forks, f_total = await db.search_repositories(
         repo_type="fork", upstream_abandoned=True

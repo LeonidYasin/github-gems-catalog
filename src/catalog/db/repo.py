@@ -33,6 +33,8 @@ class RepositoryRecord:
     upstream_abandoned: bool = False
     readme_length: int = 0
     readme_excerpt: str = ""
+    readme_text: str = ""
+    docs: dict[str, str] | None = None
     has_releases: bool = False
     latest_release_tag: str = ""
     has_ci: bool = False
@@ -61,6 +63,8 @@ class RepositoryRecord:
             "upstream_abandoned": int(self.upstream_abandoned),
             "readme_length": int(self.readme_length),
             "readme_excerpt": self.readme_excerpt or "",
+            "readme_text": self.readme_text or "",
+            "docs_json": json.dumps(self.docs or {}, ensure_ascii=False),
             "has_releases": int(self.has_releases),
             "latest_release_tag": self.latest_release_tag or "",
             "has_ci": int(self.has_ci),
@@ -86,6 +90,10 @@ def _row_to_dict(row: aiosqlite.Row) -> dict[str, Any]:
         d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}"))
     except json.JSONDecodeError:
         d["score_breakdown"] = {}
+    try:
+        d["docs"] = json.loads(d.pop("docs_json", "{}"))
+    except json.JSONDecodeError:
+        d["docs"] = {}
     return d
 
 
@@ -113,6 +121,16 @@ class CatalogDB:
         conn = await self.connect()
         try:
             await conn.executescript(schema_sql)
+            cur = await conn.execute("PRAGMA table_info(repositories)")
+            cols = {row["name"] for row in await cur.fetchall()}
+            if "readme_text" not in cols:
+                await conn.execute(
+                    "ALTER TABLE repositories ADD COLUMN readme_text TEXT NOT NULL DEFAULT ''"
+                )
+            if "docs_json" not in cols:
+                await conn.execute(
+                    "ALTER TABLE repositories ADD COLUMN docs_json TEXT NOT NULL DEFAULT '{}'"
+                )
             await conn.commit()
         finally:
             await conn.close()
@@ -220,14 +238,16 @@ class CatalogDB:
                     full_name, owner, name, description, homepage_url, language,
                     license_spdx, stars, forks_count, is_fork, parent_full_name,
                     parent_pushed_at, commits_ahead, upstream_abandoned,
-                    readme_length, readme_excerpt, has_releases, latest_release_tag,
+                    readme_length, readme_excerpt, readme_text, docs_json,
+                    has_releases, latest_release_tag,
                     has_ci, topics_json, score_breakdown_json, quality_score,
                     pushed_at, indexed_at
                 ) VALUES (
                     :full_name, :owner, :name, :description, :homepage_url, :language,
                     :license_spdx, :stars, :forks_count, :is_fork, :parent_full_name,
                     :parent_pushed_at, :commits_ahead, :upstream_abandoned,
-                    :readme_length, :readme_excerpt, :has_releases, :latest_release_tag,
+                    :readme_length, :readme_excerpt, :readme_text, :docs_json,
+                    :has_releases, :latest_release_tag,
                     :has_ci, :topics_json, :score_breakdown_json, :quality_score,
                     :pushed_at, :indexed_at
                 )
@@ -245,6 +265,8 @@ class CatalogDB:
                     upstream_abandoned = excluded.upstream_abandoned,
                     readme_length = excluded.readme_length,
                     readme_excerpt = excluded.readme_excerpt,
+                    readme_text = excluded.readme_text,
+                    docs_json = excluded.docs_json,
                     has_releases = excluded.has_releases,
                     latest_release_tag = excluded.latest_release_tag,
                     has_ci = excluded.has_ci,

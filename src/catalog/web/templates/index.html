@@ -45,7 +45,7 @@
         <a href="/r/{{ r.full_name }}?lang={{ lang }}" style="font-weight: 600; word-break: break-word;">{{ r.full_name }}</a>
         <span class="badge badge-accent">{{ t.score_label }}: {{ r.quality_score|int }}</span>
       </div>
-      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ r.description or r.readme_excerpt }}</p>
+      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ (r.description or r.readme_excerpt) | truncate(240) }}</p>
     </div>
     <div>
       <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">

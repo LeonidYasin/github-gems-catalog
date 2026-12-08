@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS repositories (
     upstream_abandoned INTEGER NOT NULL DEFAULT 0,
     readme_length INTEGER NOT NULL DEFAULT 0,
     readme_excerpt TEXT NOT NULL DEFAULT '',
+    readme_text TEXT NOT NULL DEFAULT '',
+    docs_json TEXT NOT NULL DEFAULT '{}',
     has_releases INTEGER NOT NULL DEFAULT 0,
     latest_release_tag TEXT NOT NULL DEFAULT '',
     has_ci INTEGER NOT NULL DEFAULT 0,

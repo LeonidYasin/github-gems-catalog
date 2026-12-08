@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -98,15 +99,18 @@ def compute_quality_score(signals: RepoSignals) -> ScoreResult:
     )
 
 
-def build_readme_excerpt(readme_text: str, max_chars: int = 420) -> str:
-    """Extract a clean plain-text excerpt from Markdown README."""
+def build_readme_excerpt(readme_text: str, max_chars: int = 1200) -> str:
+    """Extract a clean plain-text excerpt from Markdown/HTML README."""
     lines = []
     for raw in readme_text.splitlines():
-        line = raw.strip()
+        line = re.sub(r"<[^>]+>", " ", raw).strip()
         if not line or line.startswith("![") or line.startswith("[!["):
             continue
         if line.startswith("#"):
             line = line.lstrip("#").strip()
+        line = re.sub(r"\s+", " ", line).strip()
+        if not line:
+            continue
         lines.append(line)
         if sum(len(x) for x in lines) >= max_chars:
             break

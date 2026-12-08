@@ -51,6 +51,12 @@ _REPO_FIELDS = """
     readmeLower: object(expression: "HEAD:readme.md") {
       ... on Blob { byteSize text }
     }
+    changelogMd: object(expression: "HEAD:CHANGELOG.md") {
+      ... on Blob { text }
+    }
+    contributingMd: object(expression: "HEAD:CONTRIBUTING.md") {
+      ... on Blob { text }
+    }
     workflows: object(expression: "HEAD:.github/workflows") { id }
 """
 
@@ -87,6 +93,15 @@ def node_to_record(node: dict[str, Any], commits_ahead: int = 0) -> RepositoryRe
 
     readme_blob = node.get("readmeMd") or node.get("readmeLower") or {}
     readme_text = readme_blob.get("text") or ""
+
+    docs: dict[str, str] = {}
+    for doc_key, field_name in (
+        ("CHANGELOG.md", "changelogMd"),
+        ("CONTRIBUTING.md", "contributingMd"),
+    ):
+        blob = node.get(field_name) or {}
+        if blob.get("text"):
+            docs[doc_key] = blob["text"]
 
     topics = [
         n["topic"]["name"]
@@ -135,6 +150,8 @@ def node_to_record(node: dict[str, Any], commits_ahead: int = 0) -> RepositoryRe
         upstream_abandoned=score_res.upstream_abandoned,
         readme_length=len(readme_text.strip()),
         readme_excerpt=build_readme_excerpt(readme_text),
+        readme_text=readme_text,
+        docs=docs,
         has_releases=has_releases,
         latest_release_tag=latest_tag,
         has_ci=signals.has_ci,
@@ -305,6 +322,8 @@ async def _enrich_single_rest(
         upstream_abandoned=score_res.upstream_abandoned,
         readme_length=len(readme_text.strip()),
         readme_excerpt=build_readme_excerpt(readme_text),
+        readme_text=readme_text,
+        docs={},
         has_releases=bool(releases),
         latest_release_tag=releases[0].get("tag_name", "") if releases else "",
         has_ci=has_ci,

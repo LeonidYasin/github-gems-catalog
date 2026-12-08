@@ -79,6 +79,6 @@ def test_scores_living_fork_with_abandoned_upstream():
     assert res.breakdown["upstream_abandoned_bonus"] == 10.0
 
 
-def test_readme_excerpt_strips_badges_and_headings():
-    raw = "![badge](https://img.shields.io/a.svg)\n# Title\nUseful summary line."
+def test_readme_excerpt_strips_badges_headings_and_html():
+    raw = '<p align="center"><img src="icon.png"/></p>\n![badge](https://img.shields.io/a.svg)\n# Title\nUseful summary line.'
     assert build_readme_excerpt(raw) == "Title Useful summary line."
