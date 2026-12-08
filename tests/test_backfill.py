@@ -57,3 +57,20 @@ def test_backfill_web_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         st = tc.get("/api/backfill-status")
         assert st.status_code == 200
         assert st.json()["total_slots"] == 0
+
+
+@pytest.mark.asyncio
+async def test_checked_cache_skips_recently_checked_repos(tmp_path: Path):
+    db = CatalogDB(tmp_path / "cache.db")
+    await db.init_db()
+
+    await db.mark_checked(["seen/repo"])
+    inserted = await db.enqueue_candidates(["seen/repo", "fresh/repo"], ttl_days=14)
+    assert inserted == 1
+    assert await db.pop_candidates(10) == ["fresh/repo"]
+
+    inserted_prio = await db.enqueue_prioritized_candidates(
+        [("seen/repo", 10), ("another/repo", 5)], ttl_days=14
+    )
+    assert inserted_prio == 1
+    assert await db.pop_candidates(10) == ["another/repo"]

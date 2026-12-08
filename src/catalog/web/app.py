@@ -41,13 +41,16 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
     try:
         target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
         candidates = await fetch_gharchive_hour(target_hour)
-        queued = await db.enqueue_candidates(candidates, source="gharchive")
+        queued = await db.enqueue_candidates(
+            candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
+        )
         saved = 0
         for _ in range(settings.auto_sync_batches):
             slugs = await db.pop_candidates(limit=settings.graphql_batch_size)
             if not slugs:
                 break
             records = await enrich_batch(slugs, token=settings.github_token)
+            await db.mark_checked(slugs)
             for rec in records:
                 if rec.quality_score >= settings.min_quality_score:
                     await db.upsert_repository(rec)

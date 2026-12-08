@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from catalog.config import settings
 from catalog.db.repo import CatalogDB
 from catalog.ingest.gh_archive import (
     extract_prioritized_candidates_from_lines,
@@ -42,7 +43,7 @@ async def run_one_random_backfill_slot(
             prioritized = extract_prioritized_candidates_from_lines(text_stream)
 
         queued = await db.enqueue_prioritized_candidates(
-            prioritized, source="backfill"
+            prioritized, source="backfill", ttl_days=settings.recheck_ttl_days
         )
         await db.mark_backfill_slot(
             hour_key,

@@ -117,14 +117,60 @@ class CatalogDB:
         finally:
             await conn.close()
 
-    async def enqueue_candidates(
-        self, full_names: list[str], source: str = "gharchive", priority: int = 0
-    ) -> int:
+    async def _filter_recently_checked(
+        self, conn: aiosqlite.Connection, names: list[str], ttl_days: int
+    ) -> set[str]:
+        if ttl_days <= 0 or not names:
+            return set()
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
+        skip: set[str] = set()
+        for i in range(0, len(names), 400):
+            chunk = names[i : i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            for table, col in (("checked_repos", "checked_at"), ("repositories", "indexed_at")):
+                cur = await conn.execute(
+                    f"SELECT full_name FROM {table} WHERE {col} >= ? AND full_name IN ({placeholders})",
+                    [cutoff, *chunk],
+                )
+                for row in await cur.fetchall():
+                    skip.add(row["full_name"])
+        return skip
+
+    async def mark_checked(self, full_names: list[str]) -> None:
         if not full_names:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        conn = await self.connect()
+        try:
+            await conn.executemany(
+                """
+                INSERT INTO checked_repos (full_name, checked_at)
+                VALUES (?, ?)
+                ON CONFLICT(full_name) DO UPDATE SET checked_at = excluded.checked_at
+                """,
+                [(n.strip(), now) for n in full_names if "/" in n],
+            )
+            await conn.commit()
+        finally:
+            await conn.close()
+
+    async def enqueue_candidates(
+        self,
+        full_names: list[str],
+        source: str = "gharchive",
+        priority: int = 0,
+        ttl_days: int = 14,
+    ) -> int:
+        clean = [name.strip() for name in full_names if "/" in name]
+        if not clean:
             return 0
         now = datetime.now(timezone.utc).isoformat()
         conn = await self.connect()
         try:
+            skip = await self._filter_recently_checked(conn, clean, ttl_days)
+            to_insert = [n for n in clean if n not in skip]
+            if not to_insert:
+                return 0
             before = conn.total_changes
             await conn.executemany(
                 """
@@ -133,7 +179,7 @@ class CatalogDB:
                 ON CONFLICT(full_name) DO UPDATE SET
                     priority = MAX(ingestion_queue.priority, excluded.priority)
                 """,
-                [(name.strip(), source, priority, now) for name in full_names if "/" in name],
+                [(name, source, priority, now) for name in to_insert],
             )
             await conn.commit()
             return conn.total_changes - before
@@ -355,13 +401,23 @@ class CatalogDB:
             await conn.close()
 
     async def enqueue_prioritized_candidates(
-        self, candidates: list[tuple[str, int]], source: str = "backfill"
+        self,
+        candidates: list[tuple[str, int]],
+        source: str = "backfill",
+        ttl_days: int = 14,
     ) -> int:
-        if not candidates:
+        clean = [(name.strip(), prio) for name, prio in candidates if "/" in name]
+        if not clean:
             return 0
         now = datetime.now(timezone.utc).isoformat()
         conn = await self.connect()
         try:
+            skip = await self._filter_recently_checked(
+                conn, [n for n, _ in clean], ttl_days
+            )
+            to_insert = [(n, p) for n, p in clean if n not in skip]
+            if not to_insert:
+                return 0
             before = conn.total_changes
             await conn.executemany(
                 """
@@ -370,7 +426,7 @@ class CatalogDB:
                 ON CONFLICT(full_name) DO UPDATE SET
                     priority = MAX(ingestion_queue.priority, excluded.priority)
                 """,
-                [(name.strip(), source, prio, now) for name, prio in candidates if "/" in name],
+                [(name, source, prio, now) for name, prio in to_insert],
             )
             await conn.commit()
             return conn.total_changes - before

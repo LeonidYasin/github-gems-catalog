@@ -80,3 +80,10 @@ CREATE TABLE IF NOT EXISTS backfill_grid (
 );
 
 CREATE INDEX IF NOT EXISTS idx_backfill_status ON backfill_grid(status, day_date DESC);
+
+CREATE TABLE IF NOT EXISTS checked_repos (
+    full_name TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_checked_at ON checked_repos(checked_at);

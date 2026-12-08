@@ -26,7 +26,9 @@ async def _cmd_ingest_gharchive(hours_ago: int) -> None:
     candidates = await fetch_gharchive_hour(target)
     db = CatalogDB(settings.database_path)
     await db.init_db()
-    inserted = await db.enqueue_candidates(candidates, source="gharchive")
+    inserted = await db.enqueue_candidates(
+        candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
+    )
     print(f"Fetched {len(candidates)} candidates from {target:%Y-%m-%d %H:00Z}; queued {inserted} rows.")
 
 
@@ -39,6 +41,7 @@ async def _cmd_enrich(batches: int) -> None:
         if not slugs:
             break
         records = await enrich_batch(slugs, token=settings.github_token)
+        await db.mark_checked(slugs)
         for rec in records:
             if rec.quality_score >= settings.min_quality_score:
                 await db.upsert_repository(rec)
