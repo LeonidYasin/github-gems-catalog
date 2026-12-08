@@ -41,10 +41,15 @@ def get_db(request: Request) -> CatalogDB:
 
 async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
     """Fetch GH Archive / backfill candidates and enrich within hourly API quota cap."""
+    import time
+
     status["state"] = "running"
+    status["step_kind"] = "checking_queue"
     status["current_step"] = "checking_queue"
-    status["step_started_at"] = datetime.now(timezone.utc).isoformat()
-    status["last_run_at"] = status["step_started_at"]
+    status["batch_current"] = 0
+    status["batch_total"] = settings.auto_sync_batches
+    status["batch_size"] = settings.graphql_batch_size
+    status["last_run_at"] = datetime.now(timezone.utc).isoformat()
     try:
         cal = await db.get_backfill_calendar()
         status["pending_slots"] = cal["summary"]["pending"]
@@ -57,21 +62,21 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
         if stats["queue_size"] == 0:
             target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
             archive_key = f"{target_hour:%Y-%m-%d}-{target_hour.hour}"
+            status["step_kind"] = "downloading"
+            status["current_archive"] = archive_key
             status["current_step"] = f"downloading {archive_key}"
-            status["step_started_at"] = datetime.now(timezone.utc).isoformat()
             candidates = await fetch_gharchive_hour(target_hour)
             fresh_q = await db.enqueue_candidates(
                 candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
             )
             if fresh_q > 0:
-                status["current_archive"] = archive_key
                 status["archive_queued"] = fresh_q
                 status["archive_checked"] = 0
                 queued_now += fresh_q
             elif settings.auto_sync_backfill:
                 preferred = status.get("next_archive") or None
+                status["current_archive"] = preferred or ""
                 status["current_step"] = f"downloading {preferred or 'random archive'}"
-                status["step_started_at"] = datetime.now(timezone.utc).isoformat()
                 bf_res = await run_one_random_backfill_slot(
                     db, preferred_hour_key=preferred
                 )
@@ -88,17 +93,34 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
             status["archive_checked"] = 0
 
         saved = 0
+        avg_sec = float(status.get("batch_avg_seconds") or 8.0)
         for batch_idx in range(1, settings.auto_sync_batches + 1):
             if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
                 status["state"] = "quota_cap"
+                status["step_kind"] = "quota_cap"
                 status["current_step"] = "hourly_quota_cap"
+                status["next_run_at"] = ""
                 break
             slugs = await db.pop_candidates(limit=settings.graphql_batch_size)
             if not slugs:
                 break
+            status["step_kind"] = "enriching"
+            status["batch_current"] = batch_idx
+            status["batch_total"] = settings.auto_sync_batches
+            status["batch_size"] = len(slugs)
             status["current_step"] = f"enriching batch {batch_idx}/{settings.auto_sync_batches} ({len(slugs)} repos)"
-            status["step_started_at"] = datetime.now(timezone.utc).isoformat()
+            remaining_batches = settings.auto_sync_batches - batch_idx + 1
+            eta_dt = datetime.now(timezone.utc) + timedelta(
+                seconds=remaining_batches * (avg_sec + settings.auto_sync_batch_pause_seconds)
+            )
+            status["next_run_at"] = eta_dt.isoformat()
+
+            t0 = time.monotonic()
             records = await enrich_batch(slugs, token=settings.github_token)
+            elapsed_batch = max(0.5, time.monotonic() - t0)
+            avg_sec = round(avg_sec * 0.6 + elapsed_batch * 0.4, 2)
+            status["batch_avg_seconds"] = avg_sec
+
             await db.mark_checked(slugs)
             status["archive_checked"] = int(status.get("archive_checked", 0)) + len(slugs)
             for rec in records:
@@ -109,6 +131,7 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
             status["rate_limit"] = dict(LAST_RATE_LIMIT)
             if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
                 status["state"] = "quota_cap"
+                status["step_kind"] = "quota_cap"
                 status["current_step"] = "hourly_quota_cap"
                 break
             if settings.auto_sync_batch_pause_seconds > 0:
@@ -116,8 +139,8 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
 
         if status["state"] != "quota_cap":
             status["state"] = "idle"
+            status["step_kind"] = "waiting"
             status["current_step"] = "waiting_next_cycle"
-            status["step_started_at"] = datetime.now(timezone.utc).isoformat()
         cal = await db.get_backfill_calendar()
         status["pending_slots"] = cal["summary"]["pending"]
         if settings.auto_sync_backfill:
@@ -129,6 +152,7 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
     except Exception as exc:
         logger.warning("Auto-sync cycle failed: %s", exc)
         status["state"] = "error"
+        status["step_kind"] = "error"
         status["current_step"] = "error"
         status["last_error"] = str(exc)
         status["rate_limit"] = dict(LAST_RATE_LIMIT)
@@ -158,8 +182,12 @@ async def lifespan(app: Starlette):
         "interval_seconds": settings.auto_sync_interval_seconds,
         "max_hourly_usage_pct": settings.api_max_hourly_usage_pct,
         "state": "idle" if settings.auto_sync_enabled else "disabled",
+        "step_kind": "waiting" if settings.auto_sync_enabled else "disabled",
         "current_step": "starting" if settings.auto_sync_enabled else "disabled",
-        "step_started_at": "",
+        "batch_current": 0,
+        "batch_total": settings.auto_sync_batches,
+        "batch_size": settings.graphql_batch_size,
+        "batch_avg_seconds": 8.0,
         "current_archive": "",
         "archive_queued": 0,
         "archive_checked": 0,

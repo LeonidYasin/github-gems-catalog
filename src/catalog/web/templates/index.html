@@ -23,7 +23,8 @@
           </strong>
         </span>
         <span class="muted">{{ t.sync_step }}: <code id="sync-step">{{ sync_status.get("current_step", "") }}</code></span>
-        <span class="muted"><span id="sync-timer-label">{{ t.sync_running_for if st == 'running' else t.sync_next }}</span>: <strong id="sync-countdown">—</strong></span>
+        <span class="muted"><span id="sync-timer-label">{{ t.sync_eta_series if st == 'running' else t.sync_next }}</span>: <strong id="sync-countdown">—</strong></span>
+        <span class="muted">{{ t.sync_eta_reset }}: <strong id="sync-reset-countdown">—</strong></span>
       </div>
       <div style="display: flex; gap: 8px; align-items: center;">
         <span class="muted" style="font-size: 0.78rem;">{{ t.sync_autorefresh }} · <code id="sync-heartbeat">--:--:--</code></span>
@@ -48,7 +49,7 @@
   (function () {
     const initialTotal = {{ stats.total }};
     let nextRunIso = {{ (sync_status.get("next_run_at") or "") | tojson }};
-    let stepStartedIso = {{ (sync_status.get("step_started_at") or "") | tojson }};
+    let resetAtIso = {{ (rl.get("reset_at") or "") | tojson }};
     let currentState = {{ st | tojson }};
     let pulseOn = false;
     const stateLabels = {
@@ -58,12 +59,43 @@
       disabled: {{ t.sync_state_disabled | tojson }},
       error: {{ t.sync_state_error | tojson }}
     };
+    const stepTemplates = {
+      checking_queue: {{ t.sync_step_checking_queue | tojson }},
+      downloading: {{ t.sync_step_downloading | tojson }},
+      enriching: {{ t.sync_step_enriching | tojson }},
+      waiting: {{ t.sync_step_waiting | tojson }},
+      quota_cap: {{ t.sync_step_quota_cap | tojson }},
+      disabled: {{ t.sync_step_disabled | tojson }},
+      error: {{ t.sync_step_error | tojson }}
+    };
     const progTpl = {{ t.sync_archive_progress | tojson }};
     const lblNext = {{ t.sync_next | tojson }};
-    const lblRunning = {{ t.sync_running_for | tojson }};
+    const lblSeries = {{ t.sync_eta_series | tojson }};
+
+    function fmtCountdown(iso) {
+      if (!iso) return "—";
+      const diff = Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 1000));
+      if (diff >= 60) {
+        const m = Math.floor(diff / 60);
+        const s = diff % 60;
+        return m + "m " + String(s).padStart(2, "0") + "s";
+      }
+      return diff + "s";
+    }
+
+    function formatStep(s) {
+      const kind = s.step_kind || "waiting";
+      const tpl = stepTemplates[kind] || s.current_step || "—";
+      return tpl
+        .replace("{archive}", s.current_archive || "...")
+        .replace("{cur}", s.batch_current ?? 0)
+        .replace("{tot}", s.batch_total ?? 0)
+        .replace("{n}", s.batch_size ?? 0);
+    }
 
     function updateCountdown() {
       const el = document.getElementById("sync-countdown");
+      const rel = document.getElementById("sync-reset-countdown");
       const lbl = document.getElementById("sync-timer-label");
       const dot = document.getElementById("sync-dot");
       if (dot && currentState === "running") {
@@ -72,17 +104,9 @@
       } else if (dot) {
         dot.style.opacity = "1";
       }
-      if (!el) return;
-      if (currentState === "running") {
-        if (lbl) lbl.textContent = lblRunning;
-        const elapsed = stepStartedIso ? Math.max(0, Math.floor((Date.now() - Date.parse(stepStartedIso)) / 1000)) : 0;
-        el.textContent = elapsed + "s";
-        return;
-      }
-      if (lbl) lbl.textContent = lblNext;
-      if (!nextRunIso) { el.textContent = "—"; return; }
-      const diff = Math.max(0, Math.ceil((Date.parse(nextRunIso) - Date.now()) / 1000));
-      el.textContent = diff + "s";
+      if (lbl) lbl.textContent = currentState === "running" ? lblSeries : lblNext;
+      if (el) el.textContent = currentState === "running" ? ("~" + fmtCountdown(nextRunIso)) : fmtCountdown(nextRunIso);
+      if (rel) rel.textContent = fmtCountdown(resetAtIso);
     }
 
     async function pollStatus() {
@@ -92,9 +116,10 @@
         const data = await res.json();
         const s = data.sync || {};
         const st = data.stats || {};
+        const rl = s.rate_limit || {};
         currentState = s.state || "idle";
         nextRunIso = s.next_run_at || "";
-        stepStartedIso = s.step_started_at || "";
+        resetAtIso = rl.reset_at || "";
 
         document.getElementById("st-total").textContent = st.total ?? 0;
         document.getElementById("st-gems").textContent = st.hidden_gems ?? 0;
@@ -105,7 +130,7 @@
         stateEl.textContent = stateLabels[currentState] || currentState;
         stateEl.className = currentState === "running" ? "badge badge-good" : (currentState === "error" ? "badge badge-warn" : "badge badge-accent");
         document.getElementById("sync-dot").style.background = currentState === "running" ? "var(--good)" : (currentState === "error" ? "#dc2626" : "var(--accent)");
-        document.getElementById("sync-step").textContent = s.current_step || "—";
+        document.getElementById("sync-step").textContent = formatStep(s);
         document.getElementById("sync-archive").textContent = s.current_archive || "—";
         document.getElementById("sync-archive-prog").textContent = progTpl
           .replace("{checked}", s.archive_checked ?? 0)
@@ -114,7 +139,6 @@
         document.getElementById("sync-next-archive").textContent = s.next_archive || "—";
         document.getElementById("sync-pending-slots").textContent = s.pending_slots ?? 0;
 
-        const rl = s.rate_limit || {};
         document.getElementById("sync-api-left").textContent = (rl.remaining ?? 5000) + " / " + (rl.limit ?? 5000);
         document.getElementById("sync-api-pct").textContent = rl.used_pct ?? 0;
 
