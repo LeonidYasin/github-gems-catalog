@@ -17,8 +17,10 @@ class Settings:
     graphql_batch_size: int = int(os.getenv("GEMS_GRAPHQL_BATCH_SIZE", "40"))
     default_lang: str = os.getenv("GEMS_DEFAULT_LANG", "ru")
     auto_sync_enabled: bool = os.getenv("GEMS_AUTO_SYNC_ENABLED", "true").lower() in {"1", "true", "yes"}
-    auto_sync_interval_seconds: int = int(os.getenv("GEMS_AUTO_SYNC_INTERVAL_SECONDS", "1800"))
-    auto_sync_batches: int = int(os.getenv("GEMS_AUTO_SYNC_BATCHES", "3"))
+    auto_sync_interval_seconds: int = int(os.getenv("GEMS_AUTO_SYNC_INTERVAL_SECONDS", "120"))
+    auto_sync_batches: int = int(os.getenv("GEMS_AUTO_SYNC_BATCHES", "2"))
+    auto_sync_backfill: bool = os.getenv("GEMS_AUTO_SYNC_BACKFILL", "true").lower() in {"1", "true", "yes"}
+    api_max_hourly_usage_pct: int = int(os.getenv("GEMS_API_MAX_HOURLY_USAGE_PCT", "45"))
     backfill_days: int = int(os.getenv("GEMS_BACKFILL_DAYS", "180"))
     recheck_ttl_days: int = int(os.getenv("GEMS_RECHECK_TTL_DAYS", "14"))
 

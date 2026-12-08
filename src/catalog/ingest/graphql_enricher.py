@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -17,6 +18,39 @@ from catalog.scoring.quality import (
 
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 GITHUB_REST_URL = "https://api.github.com"
+
+LAST_RATE_LIMIT: dict[str, Any] = {
+    "limit": 5000,
+    "remaining": 5000,
+    "used": 0,
+    "used_pct": 0.0,
+    "reset_at": "",
+}
+
+
+def _update_rate_limit(headers: httpx.Headers) -> None:
+    try:
+        limit = int(headers.get("x-ratelimit-limit") or LAST_RATE_LIMIT["limit"])
+        remaining = int(headers.get("x-ratelimit-remaining") or LAST_RATE_LIMIT["remaining"])
+        used_raw = headers.get("x-ratelimit-used")
+        used = int(used_raw) if used_raw is not None else max(0, limit - remaining)
+        reset_ts = headers.get("x-ratelimit-reset")
+        reset_at = (
+            datetime.fromtimestamp(int(reset_ts), tz=timezone.utc).isoformat()
+            if reset_ts
+            else LAST_RATE_LIMIT["reset_at"]
+        )
+        LAST_RATE_LIMIT.update(
+            {
+                "limit": limit,
+                "remaining": remaining,
+                "used": used,
+                "used_pct": round((used / limit) * 100, 1) if limit > 0 else 0.0,
+                "reset_at": reset_at,
+            }
+        )
+    except (ValueError, TypeError):
+        pass
 
 _REPO_FIELDS = """
     nameWithOwner
@@ -217,6 +251,7 @@ async def enrich_batch(
         resp = await client.post(
             GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
         )
+        _update_rate_limit(resp.headers)
         resp.raise_for_status()
         data = resp.json().get("data") or {}
 
@@ -253,6 +288,7 @@ async def _enrich_single_rest(
 ) -> RepositoryRecord | None:
     """Unauthenticated REST fallback for manual /submit without GITHUB_TOKEN."""
     repo_resp = await client.get(f"{GITHUB_REST_URL}/repos/{owner}/{name}", headers=headers)
+    _update_rate_limit(repo_resp.headers)
     if repo_resp.status_code != 200:
         return None
     r = repo_resp.json()

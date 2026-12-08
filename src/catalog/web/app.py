@@ -18,8 +18,13 @@ from starlette.templating import Jinja2Templates
 from catalog import __app_name__, __version__
 from catalog.config import settings
 from catalog.db.repo import CatalogDB
+from catalog.ingest.backfill import run_one_random_backfill_slot
 from catalog.ingest.gh_archive import fetch_gharchive_hour
-from catalog.ingest.graphql_enricher import enrich_batch, parse_github_repo_slug
+from catalog.ingest.graphql_enricher import (
+    LAST_RATE_LIMIT,
+    enrich_batch,
+    parse_github_repo_slug,
+)
 from catalog.web.i18n import SUPPORTED_LANGS, get_translations, resolve_lang
 
 logger = logging.getLogger("catalog.sync")
@@ -35,17 +40,34 @@ def get_db(request: Request) -> CatalogDB:
 
 
 async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
-    """Fetch recent GH Archive candidates and enrich queued batches."""
+    """Fetch GH Archive / backfill candidates and enrich within hourly API quota cap."""
     status["state"] = "running"
     status["last_run_at"] = datetime.now(timezone.utc).isoformat()
     try:
         target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
+        archive_key = f"{target_hour:%Y-%m-%d}-{target_hour.hour}"
+        status["current_archive"] = archive_key
+
         candidates = await fetch_gharchive_hour(target_hour)
         queued = await db.enqueue_candidates(
             candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
         )
+
+        stats = await db.get_stats()
+        if (
+            stats["queue_size"] < settings.graphql_batch_size
+            and settings.auto_sync_backfill
+        ):
+            bf_res = await run_one_random_backfill_slot(db)
+            if bf_res.get("hour_key"):
+                status["current_archive"] = bf_res["hour_key"]
+                queued += int(bf_res.get("candidates_queued") or 0)
+
         saved = 0
         for _ in range(settings.auto_sync_batches):
+            if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
+                status["state"] = "quota_cap"
+                break
             slugs = await db.pop_candidates(limit=settings.graphql_batch_size)
             if not slugs:
                 break
@@ -55,20 +77,30 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
                 if rec.quality_score >= settings.min_quality_score:
                     await db.upsert_repository(rec)
                     saved += 1
-        status["state"] = "idle"
+            if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
+                status["state"] = "quota_cap"
+                break
+
+        if status["state"] != "quota_cap":
+            status["state"] = "idle"
         status["last_error"] = ""
         status["last_queued"] = queued
         status["last_saved"] = saved
+        status["rate_limit"] = dict(LAST_RATE_LIMIT)
     except Exception as exc:
         logger.warning("Auto-sync cycle failed: %s", exc)
         status["state"] = "error"
         status["last_error"] = str(exc)
+        status["rate_limit"] = dict(LAST_RATE_LIMIT)
 
 
 async def _auto_sync_loop(db: CatalogDB, status: dict[str, Any]) -> None:
     while True:
         await _run_sync_once(db, status)
-        await asyncio.sleep(max(60, settings.auto_sync_interval_seconds))
+        delay = max(30, settings.auto_sync_interval_seconds)
+        next_dt = datetime.now(timezone.utc) + timedelta(seconds=delay)
+        status["next_run_at"] = next_dt.isoformat()
+        await asyncio.sleep(delay)
 
 
 @asynccontextmanager
@@ -79,11 +111,15 @@ async def lifespan(app: Starlette):
     app.state.sync_status = {
         "enabled": settings.auto_sync_enabled,
         "interval_seconds": settings.auto_sync_interval_seconds,
+        "max_hourly_usage_pct": settings.api_max_hourly_usage_pct,
         "state": "idle" if settings.auto_sync_enabled else "disabled",
+        "current_archive": "",
         "last_run_at": "",
+        "next_run_at": "",
         "last_queued": 0,
         "last_saved": 0,
         "last_error": "",
+        "rate_limit": dict(LAST_RATE_LIMIT),
     }
     sync_task: asyncio.Task[None] | None = None
     if settings.auto_sync_enabled:
@@ -200,6 +236,7 @@ async def catalog_home(request: Request) -> HTMLResponse:
             "min_score": min_score,
             "stats": stats,
             "top_topics": top_topics,
+            "sync_status": getattr(request.app.state, "sync_status", {}),
         }
     )
     return _render_with_lang_cookie("index.html", ctx, lang)
@@ -248,6 +285,7 @@ async def topic_page(request: Request) -> HTMLResponse:
             "min_score": 0.0,
             "stats": await db.get_stats(),
             "top_topics": await db.list_topics(limit=15),
+            "sync_status": getattr(request.app.state, "sync_status", {}),
         }
     )
     return _render_with_lang_cookie("index.html", ctx, lang)

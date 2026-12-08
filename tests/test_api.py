@@ -98,4 +98,7 @@ def test_web_routes_trilingual_and_seo(client: TestClient):
 
     sync_st = client.get("/api/sync-status")
     assert sync_st.status_code == 200
-    assert sync_st.json()["sync"]["state"] == "disabled"
+    payload = sync_st.json()
+    assert payload["sync"]["state"] == "disabled"
+    assert "rate_limit" in payload["sync"]
+    assert "next_run_at" in payload["sync"]
