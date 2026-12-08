@@ -14,7 +14,7 @@ class Settings:
     base_url: str = os.getenv("GEMS_BASE_URL", "http://127.0.0.1:8000")
     min_quality_score: float = float(os.getenv("GEMS_MIN_QUALITY_SCORE", "35.0"))
     max_stars_gem: int = int(os.getenv("GEMS_MAX_STARS_GEM", "50"))
-    graphql_batch_size: int = int(os.getenv("GEMS_GRAPHQL_BATCH_SIZE", "40"))
+    graphql_batch_size: int = int(os.getenv("GEMS_GRAPHQL_BATCH_SIZE", "20"))
     default_lang: str = os.getenv("GEMS_DEFAULT_LANG", "ru")
     auto_sync_enabled: bool = os.getenv("GEMS_AUTO_SYNC_ENABLED", "true").lower() in {"1", "true", "yes"}
     auto_sync_interval_seconds: int = int(os.getenv("GEMS_AUTO_SYNC_INTERVAL_SECONDS", "60"))

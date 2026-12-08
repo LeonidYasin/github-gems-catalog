@@ -23,7 +23,7 @@
           </strong>
         </span>
         <span class="muted">{{ t.sync_step }}: <code id="sync-step">{{ sync_status.get("current_step", "") }}</code></span>
-        <span class="muted">{{ t.sync_next }}: <strong id="sync-countdown">—</strong></span>
+        <span class="muted"><span id="sync-timer-label">{{ t.sync_running_for if st == 'running' else t.sync_next }}</span>: <strong id="sync-countdown">—</strong></span>
       </div>
       <div style="display: flex; gap: 8px; align-items: center;">
         <span class="muted" style="font-size: 0.78rem;">{{ t.sync_autorefresh }} · <code id="sync-heartbeat">--:--:--</code></span>
@@ -59,9 +59,12 @@
       error: {{ t.sync_state_error | tojson }}
     };
     const progTpl = {{ t.sync_archive_progress | tojson }};
+    const lblNext = {{ t.sync_next | tojson }};
+    const lblRunning = {{ t.sync_running_for | tojson }};
 
     function updateCountdown() {
       const el = document.getElementById("sync-countdown");
+      const lbl = document.getElementById("sync-timer-label");
       const dot = document.getElementById("sync-dot");
       if (dot && currentState === "running") {
         pulseOn = !pulseOn;
@@ -71,10 +74,12 @@
       }
       if (!el) return;
       if (currentState === "running") {
+        if (lbl) lbl.textContent = lblRunning;
         const elapsed = stepStartedIso ? Math.max(0, Math.floor((Date.now() - Date.parse(stepStartedIso)) / 1000)) : 0;
-        el.textContent = "active · " + elapsed + "s";
+        el.textContent = elapsed + "s";
         return;
       }
+      if (lbl) lbl.textContent = lblNext;
       if (!nextRunIso) { el.textContent = "—"; return; }
       const diff = Math.max(0, Math.ceil((Date.parse(nextRunIso) - Date.now()) / 1000));
       el.textContent = diff + "s";

@@ -301,7 +301,7 @@ async def enrich_batch(
 
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=60.0)
+        client = httpx.AsyncClient(timeout=20.0)
 
     try:
         if not token:
@@ -332,8 +332,8 @@ async def _enrich_graphql_slugs(
         resp = await client.post(
             GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
         )
-        if resp.status_code in {502, 503, 504}:
-            await asyncio.sleep(1.5)
+        if resp.status_code in {502, 503, 504} and len(slugs) == 1:
+            await asyncio.sleep(1.0)
             resp = await client.post(
                 GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
             )
