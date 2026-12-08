@@ -44,24 +44,32 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
     status["state"] = "running"
     status["last_run_at"] = datetime.now(timezone.utc).isoformat()
     try:
-        target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
-        archive_key = f"{target_hour:%Y-%m-%d}-{target_hour.hour}"
-        status["current_archive"] = archive_key
-
-        candidates = await fetch_gharchive_hour(target_hour)
-        queued = await db.enqueue_candidates(
-            candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
-        )
-
         stats = await db.get_stats()
-        if (
-            stats["queue_size"] < settings.graphql_batch_size
-            and settings.auto_sync_backfill
-        ):
-            bf_res = await run_one_random_backfill_slot(db)
-            if bf_res.get("hour_key"):
-                status["current_archive"] = bf_res["hour_key"]
-                queued += int(bf_res.get("candidates_queued") or 0)
+        queued_now = 0
+
+        if stats["queue_size"] == 0:
+            target_hour = datetime.now(timezone.utc) - timedelta(hours=3)
+            archive_key = f"{target_hour:%Y-%m-%d}-{target_hour.hour}"
+            candidates = await fetch_gharchive_hour(target_hour)
+            fresh_q = await db.enqueue_candidates(
+                candidates, source="gharchive", ttl_days=settings.recheck_ttl_days
+            )
+            if fresh_q > 0:
+                status["current_archive"] = archive_key
+                status["archive_queued"] = fresh_q
+                status["archive_checked"] = 0
+                queued_now += fresh_q
+            elif settings.auto_sync_backfill:
+                preferred = status.get("next_archive") or None
+                bf_res = await run_one_random_backfill_slot(
+                    db, preferred_hour_key=preferred
+                )
+                if bf_res.get("hour_key"):
+                    status["current_archive"] = bf_res["hour_key"]
+                    bf_q = int(bf_res.get("candidates_queued") or 0)
+                    status["archive_queued"] = bf_q
+                    status["archive_checked"] = 0
+                    queued_now += bf_q
 
         saved = 0
         for _ in range(settings.auto_sync_batches):
@@ -73,6 +81,7 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
                 break
             records = await enrich_batch(slugs, token=settings.github_token)
             await db.mark_checked(slugs)
+            status["archive_checked"] = int(status.get("archive_checked", 0)) + len(slugs)
             for rec in records:
                 if rec.quality_score >= settings.min_quality_score:
                     await db.upsert_repository(rec)
@@ -83,8 +92,12 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
 
         if status["state"] != "quota_cap":
             status["state"] = "idle"
+        cal = await db.get_backfill_calendar()
+        status["pending_slots"] = cal["summary"]["pending"]
+        if settings.auto_sync_backfill:
+            status["next_archive"] = await db.peek_random_pending_slot()
         status["last_error"] = ""
-        status["last_queued"] = queued
+        status["last_queued"] = queued_now
         status["last_saved"] = saved
         status["rate_limit"] = dict(LAST_RATE_LIMIT)
     except Exception as exc:
@@ -114,6 +127,10 @@ async def lifespan(app: Starlette):
         "max_hourly_usage_pct": settings.api_max_hourly_usage_pct,
         "state": "idle" if settings.auto_sync_enabled else "disabled",
         "current_archive": "",
+        "archive_queued": 0,
+        "archive_checked": 0,
+        "next_archive": "",
+        "pending_slots": 0,
         "last_run_at": "",
         "next_run_at": "",
         "last_queued": 0,

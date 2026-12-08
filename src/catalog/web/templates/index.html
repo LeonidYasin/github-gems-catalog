@@ -20,11 +20,17 @@
       </strong>
     </span>
     {% if sync_status.get("current_archive") %}
-    <span class="muted">{{ t.sync_archive }}: <code>{{ sync_status.current_archive }}</code> (+{{ sync_status.get("last_saved", 0) }})</span>
+    <span class="muted">
+      {{ t.sync_archive }}: <code>{{ sync_status.current_archive }}</code>
+      — {{ t.sync_archive_progress.format(checked=sync_status.get("archive_checked", 0), total=sync_status.get("archive_queued", 0), left=stats.queue_size) }}
+    </span>
+    {% endif %}
+    {% if sync_status.get("next_archive") %}
+    <span class="muted">{{ t.sync_next_archive }}: <code>{{ sync_status.next_archive }}</code> ({{ sync_status.get("pending_slots", 0) }})</span>
     {% endif %}
     <span class="muted">
-      {{ t.sync_api_used }}:
-      <strong>{{ rl.get("used", 0) }} / {{ rl.get("limit", 5000) }}</strong>
+      {{ t.sync_api_left }}:
+      <strong>{{ rl.get("remaining", 5000) }} / {{ rl.get("limit", 5000) }}</strong>
       ({{ rl.get("used_pct", 0) }}% / max {{ sync_status.get("max_hourly_usage_pct", 45) }}%)
     </span>
     {% if sync_status.get("next_run_at") %}

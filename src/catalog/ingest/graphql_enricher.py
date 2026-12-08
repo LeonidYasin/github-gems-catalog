@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 from datetime import datetime, timezone
@@ -251,6 +252,11 @@ async def enrich_batch(
         resp = await client.post(
             GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
         )
+        if resp.status_code in {502, 503, 504}:
+            await asyncio.sleep(2.0)
+            resp = await client.post(
+                GITHUB_GRAPHQL_URL, json={"query": query}, headers=headers
+            )
         _update_rate_limit(resp.headers)
         resp.raise_for_status()
         data = resp.json().get("data") or {}

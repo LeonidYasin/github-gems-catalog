@@ -484,20 +484,35 @@ class CatalogDB:
         finally:
             await conn.close()
 
-    async def pick_random_pending_slot(self) -> dict[str, Any] | None:
-        """Atomically pick one random pending slot and mark it in_progress."""
+    async def pick_random_pending_slot(
+        self, preferred_hour_key: str | None = None
+    ) -> dict[str, Any] | None:
+        """Atomically pick one pending slot (preferred or random) and mark it in_progress."""
         conn = await self.connect()
         try:
-            cur = await conn.execute(
-                """
-                SELECT hour_key, day_date, hour_utc, attempts
-                FROM backfill_grid
-                WHERE status = 'pending'
-                ORDER BY RANDOM()
-                LIMIT 1
-                """
-            )
-            row = await cur.fetchone()
+            row = None
+            if preferred_hour_key:
+                cur = await conn.execute(
+                    """
+                    SELECT hour_key, day_date, hour_utc, attempts
+                    FROM backfill_grid
+                    WHERE hour_key = ? AND status = 'pending'
+                    LIMIT 1
+                    """,
+                    (preferred_hour_key,),
+                )
+                row = await cur.fetchone()
+            if not row:
+                cur = await conn.execute(
+                    """
+                    SELECT hour_key, day_date, hour_utc, attempts
+                    FROM backfill_grid
+                    WHERE status = 'pending'
+                    ORDER BY RANDOM()
+                    LIMIT 1
+                    """
+                )
+                row = await cur.fetchone()
             if not row:
                 return None
             await conn.execute(
@@ -510,6 +525,18 @@ class CatalogDB:
             )
             await conn.commit()
             return dict(row)
+        finally:
+            await conn.close()
+
+    async def peek_random_pending_slot(self) -> str:
+        """Preview one random pending hour_key without locking it."""
+        conn = await self.connect()
+        try:
+            cur = await conn.execute(
+                "SELECT hour_key FROM backfill_grid WHERE status = 'pending' ORDER BY RANDOM() LIMIT 1"
+            )
+            row = await cur.fetchone()
+            return row["hour_key"] if row else ""
         finally:
             await conn.close()
 

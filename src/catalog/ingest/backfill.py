@@ -20,9 +20,10 @@ from catalog.ingest.gh_archive import (
 async def run_one_random_backfill_slot(
     db: CatalogDB,
     client: httpx.AsyncClient | None = None,
+    preferred_hour_key: str | None = None,
 ) -> dict[str, Any]:
-    """Pick 1 random pending slot from backfill_grid, stream & enqueue, mark done."""
-    slot = await db.pick_random_pending_slot()
+    """Pick 1 pending slot from backfill_grid, stream & enqueue, mark done."""
+    slot = await db.pick_random_pending_slot(preferred_hour_key=preferred_hour_key)
     if not slot:
         return {"status": "empty", "message": "No pending slots left in backfill_grid."}
 
