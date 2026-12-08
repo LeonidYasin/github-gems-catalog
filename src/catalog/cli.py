@@ -82,11 +82,19 @@ async def _cmd_backfill_run(delay_seconds: int, max_slots: int) -> None:
             await asyncio.sleep(delay_seconds)
 
 
+async def _cmd_rescore() -> None:
+    db = CatalogDB(settings.database_path)
+    await db.init_db()
+    updated = await db.rescore_all()
+    print(f"Rescored {updated} repositories with continuous quality formula.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="gems-catalog")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", help="Initialize SQLite FTS5 database")
+    sub.add_parser("rescore", help="Recompute quality scores for all stored repositories")
 
     p_gha = sub.add_parser("ingest-gharchive", help="Fetch candidates from GH Archive")
     p_gha.add_argument("--hours-ago", type=int, default=2, help="Hours ago UTC to fetch")
@@ -110,6 +118,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "init-db":
         asyncio.run(_cmd_init_db())
+    elif args.command == "rescore":
+        asyncio.run(_cmd_rescore())
     elif args.command == "ingest-gharchive":
         asyncio.run(_cmd_ingest_gharchive(args.hours_ago))
     elif args.command == "enrich":

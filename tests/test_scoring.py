@@ -46,25 +46,49 @@ def test_scores_zero_star_documented_repo_high():
     res = compute_quality_score(
         RepoSignals(
             readme_text=readme,
-            description="Fast CLI utility for log inspection",
+            description="Fast CLI utility for log inspection and filtering",
             topics=["cli", "logs", "python"],
             license_spdx="MIT",
             has_releases=True,
             has_ci=True,
             has_tests=True,
             has_manifest=True,
-            total_commits=45,
-            disk_usage_kb=320,
+            total_commits=120,
+            disk_usage_kb=1500,
+            open_issues=4,
             created_at="2026-01-01T00:00:00Z",
             pushed_at="2026-06-01T00:00:00Z",
         )
     )
-    assert res.score == 100.0
+    assert res.score >= 85.0
     assert res.rejected_reason == ""
-    assert res.breakdown["license"] == 10.0
-    assert res.breakdown["releases"] == 15.0
-    assert res.breakdown["tests"] == 10.0
-    assert res.breakdown["commit_depth"] == 10.0
+    assert res.breakdown["license"] == 8.0
+    assert res.breakdown["releases"] == 12.0
+    assert res.breakdown["tests"] == 8.0
+    assert res.breakdown["commit_depth"] > 6.0
+
+
+def test_continuous_scoring_breaks_ties_by_commits_and_footprint():
+    readme = "# Tool\n\n" + ("Usage guide.\n" * 60)
+    shallow = compute_quality_score(
+        RepoSignals(
+            readme_text=readme,
+            description="A nice tool for developers",
+            license_spdx="MIT",
+            total_commits=5,
+            disk_usage_kb=40,
+        )
+    )
+    deep = compute_quality_score(
+        RepoSignals(
+            readme_text=readme,
+            description="A nice tool for developers",
+            license_spdx="MIT",
+            total_commits=250,
+            disk_usage_kb=2400,
+        )
+    )
+    assert deep.score > shallow.score
 
 
 def test_penalizes_tiny_wrapper_repo():
@@ -97,9 +121,9 @@ def test_scores_living_fork_with_abandoned_upstream():
         )
     )
     assert res.upstream_abandoned is True
-    assert res.score == 65.0
-    assert res.breakdown["living_fork_divergence"] == 10.0
-    assert res.breakdown["upstream_abandoned_bonus"] == 10.0
+    assert res.score >= 40.0
+    assert res.breakdown["living_fork_divergence"] > 5.0
+    assert res.breakdown["upstream_abandoned_bonus"] == 8.0
 
 
 def test_readme_excerpt_strips_badges_headings_and_html():

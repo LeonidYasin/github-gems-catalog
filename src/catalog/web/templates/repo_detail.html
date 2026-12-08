@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ repo.full_name }} — {{ t.site_title }}{% endblock %}
 {% block meta_desc %}{{ repo.description or repo.readme_excerpt }}{% endblock %}
-{% block og_title %}{{ repo.full_name }} ({{ t.score_label }} {{ repo.quality_score|int }}/100){% endblock %}
+{% block og_title %}{{ repo.full_name }} ({{ t.score_label }} {{ "%.1f"|format(repo.quality_score) }}/100){% endblock %}
 {% block og_desc %}{{ repo.description or repo.readme_excerpt }}{% endblock %}
 
 {% block content %}
@@ -11,7 +11,7 @@
   <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
     <h1 style="margin: 0;">{{ repo.full_name }}</h1>
     <div style="display: flex; gap: 8px; align-items: center;">
-      <span class="badge badge-accent">{{ t.score_label }}: {{ repo.quality_score|int }}/100</span>
+      <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(repo.quality_score) }}/100</span>
       <a class="btn btn-primary" href="https://github.com/{{ repo.full_name }}" target="_blank" rel="noopener">{{ t.detail_open_github }} ↗</a>
     </div>
   </div>
@@ -70,7 +70,7 @@
   <h3>{{ t.detail_score_breakdown }}</h3>
   <ul>
     {% for k, v in repo.score_breakdown.items() %}
-    <li><code>{{ k }}</code>: +{{ v|int }}</li>
+    <li><code>{{ k }}</code>: {{ "%+.1f"|format(v) }}</li>
     {% endfor %}
   </ul>
   {% endif %}

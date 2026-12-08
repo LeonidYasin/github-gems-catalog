@@ -648,3 +648,57 @@ class CatalogDB:
             return {"summary": s, "days": calendar}
         finally:
             await conn.close()
+
+    async def rescore_all(self) -> int:
+        """Recompute continuous quality_score for all stored repositories offline."""
+        from catalog.scoring.quality import RepoSignals, compute_quality_score
+
+        conn = await self.connect()
+        try:
+            cur = await conn.execute("SELECT * FROM repositories")
+            rows = await cur.fetchall()
+            updates: list[tuple[float, str, int, int]] = []
+            for row in rows:
+                d = _row_to_dict(row)
+                res = compute_quality_score(
+                    RepoSignals(
+                        readme_text=d.get("readme_text") or d.get("readme_excerpt") or "",
+                        readme_length_override=int(d.get("readme_length") or 0),
+                        description=d.get("description") or "",
+                        topics=d.get("topics") or [],
+                        license_spdx=d.get("license_spdx") or "",
+                        has_releases=bool(d.get("has_releases")),
+                        has_ci=bool(d.get("has_ci")),
+                        has_tests=bool(d.get("has_tests")),
+                        has_manifest=bool(d.get("has_manifest")),
+                        total_commits=int(d.get("total_commits") or 0),
+                        disk_usage_kb=int(d.get("disk_usage_kb") or 0),
+                        open_issues=int(d.get("open_issues") or 0),
+                        open_prs=int(d.get("open_prs") or 0),
+                        created_at=d.get("created_at") or "",
+                        is_fork=bool(d.get("is_fork")),
+                        commits_ahead=int(d.get("commits_ahead") or 0),
+                        pushed_at=d.get("pushed_at") or "",
+                        parent_pushed_at=d.get("parent_pushed_at") or "",
+                    )
+                )
+                updates.append(
+                    (
+                        res.score,
+                        json.dumps(res.breakdown, ensure_ascii=False),
+                        int(res.upstream_abandoned),
+                        d["id"],
+                    )
+                )
+            await conn.executemany(
+                """
+                UPDATE repositories
+                SET quality_score = ?, score_breakdown_json = ?, upstream_abandoned = ?
+                WHERE id = ?
+                """,
+                updates,
+            )
+            await conn.commit()
+            return len(updates)
+        finally:
+            await conn.close()
