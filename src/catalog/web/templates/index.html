@@ -27,7 +27,10 @@
         <span class="muted"><span id="sync-timer-label">{{ t.sync_eta_series if st == 'running' else t.sync_next }}</span>: <strong id="sync-countdown">—</strong></span>
         <span class="muted">{{ t.sync_eta_reset }}: <strong id="sync-reset-countdown">—</strong></span>
       </div>
-      <div style="display: flex; gap: 8px; align-items: center;">
+      <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+        <button id="btn-sync-toggle" type="button" class="btn" style="padding: 3px 9px; font-size: 0.78rem;" onclick="sendControl('sync', syncPaused ? 'resume' : 'pause')">{{ t.btn_resume if sync_status.get('paused') else t.btn_pause }}</button>
+        <button type="button" class="btn" style="padding: 3px 9px; font-size: 0.78rem;" onclick="sendControl('sync', 'run_now')">{{ t.btn_run_now }}</button>
+        <button id="btn-all-toggle" type="button" class="btn" style="padding: 3px 9px; font-size: 0.78rem;" onclick="sendControl('all', (syncPaused && aiPaused) ? 'resume' : 'pause')">{{ t.btn_resume_all if (sync_status.get('paused') and ai_status.get('paused')) else t.btn_pause_all }}</button>
         <span class="muted" style="font-size: 0.78rem;">{{ t.sync_autorefresh }} · <code id="sync-heartbeat">--:--:--</code></span>
         <a id="refresh-cards-btn" href="{{ request.url }}" class="btn" style="padding: 3px 9px; font-size: 0.78rem;">{{ t.sync_refresh_list }} <span id="new-delta"></span></a>
       </div>
@@ -46,15 +49,21 @@
       <span id="sync-error-box" class="badge badge-warn" style="{% if not sync_status.get('last_error') %}display:none;{% endif %}">{{ sync_status.get("last_error", "")[:80] }}</span>
     </div>
     {% if ai_status %}
-    <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; border-top: 1px solid var(--border); padding-top: 6px;" class="muted">
-      <span>
-        {{ t.ai_label }}:
-        <strong id="ai-state" class="{% if ai_status.get('state') == 'analyzing' %}badge badge-good{% elif ai_status.get('state') == 'error' %}badge badge-warn{% else %}badge{% endif %}">
-          {{ ai_status.get("state", "offline") }}
-        </strong>
-        <code id="ai-model">{{ ai_status.get("model") or "—" }}</code>
-      </span>
-      <span>{{ t.sync_step }}: <code id="ai-current">{{ ai_status.get("current_repo") or ai_status.get("last_repo") or "—" }}</code></span>
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 6px;" class="muted">
+      <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
+        <span>
+          {{ t.ai_label }}:
+          <strong id="ai-state" class="{% if ai_status.get('state') == 'analyzing' %}badge badge-good{% elif ai_status.get('state') == 'error' %}badge badge-warn{% else %}badge{% endif %}">
+            {{ ai_status.get("state", "offline") }}
+          </strong>
+          <code id="ai-model">{{ ai_status.get("model") or "—" }}</code>
+        </span>
+        <span>{{ t.sync_step }}: <code id="ai-current">{{ ai_status.get("current_repo") or ai_status.get("last_repo") or "—" }}</code></span>
+      </div>
+      <div style="display: flex; gap: 6px; align-items: center;">
+        <button id="btn-ai-toggle" type="button" class="btn" style="padding: 3px 9px; font-size: 0.78rem;" onclick="sendControl('ai', aiPaused ? 'resume' : 'pause')">{{ t.btn_resume if ai_status.get('paused') else t.btn_pause }}</button>
+        <button type="button" class="btn" style="padding: 3px 9px; font-size: 0.78rem;" onclick="sendControl('ai', 'run_now')">{{ t.btn_run_now }}</button>
+      </div>
     </div>
     {% endif %}
   </div>
@@ -64,12 +73,15 @@
     let nextRunIso = {{ (sync_status.get("next_run_at") or "") | tojson }};
     let resetAtIso = {{ (rl.get("reset_at") or "") | tojson }};
     let currentState = {{ st | tojson }};
+    let syncPaused = {{ (sync_status.get("paused") or false) | tojson }};
+    let aiPaused = {{ ((ai_status or {}).get("paused") or false) | tojson }};
     let pulseOn = false;
     const stateLabels = {
       running: {{ t.sync_state_running | tojson }},
       idle: {{ t.sync_state_idle | tojson }},
       quota_cap: {{ t.sync_state_quota_cap | tojson }},
       disabled: {{ t.sync_state_disabled | tojson }},
+      paused: {{ t.sync_state_paused | tojson }},
       error: {{ t.sync_state_error | tojson }}
     };
     const stepTemplates = {
@@ -79,7 +91,23 @@
       waiting: {{ t.sync_step_waiting | tojson }},
       quota_cap: {{ t.sync_step_quota_cap | tojson }},
       disabled: {{ t.sync_step_disabled | tojson }},
+      paused: {{ t.sync_step_paused | tojson }},
       error: {{ t.sync_step_error | tojson }}
+    };
+    const lblPause = {{ t.btn_pause | tojson }};
+    const lblResume = {{ t.btn_resume | tojson }};
+    const lblPauseAll = {{ t.btn_pause_all | tojson }};
+    const lblResumeAll = {{ t.btn_resume_all | tojson }};
+
+    window.sendControl = async function (target, action) {
+      try {
+        await fetch("/api/control", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({target, action})
+        });
+        await pollStatus();
+      } catch (_) {}
     };
     const progTpl = {{ t.sync_archive_progress | tojson }};
     const lblNext = {{ t.sync_next | tojson }};
@@ -131,8 +159,17 @@
         const st = data.stats || {};
         const rl = s.rate_limit || {};
         currentState = s.state || "idle";
+        syncPaused = !!s.paused;
+        aiPaused = !!(data.ai && data.ai.paused);
         nextRunIso = s.next_run_at || "";
         resetAtIso = rl.reset_at || "";
+
+        const btnSync = document.getElementById("btn-sync-toggle");
+        if (btnSync) btnSync.textContent = syncPaused ? lblResume : lblPause;
+        const btnAi = document.getElementById("btn-ai-toggle");
+        if (btnAi) btnAi.textContent = aiPaused ? lblResume : lblPause;
+        const btnAll = document.getElementById("btn-all-toggle");
+        if (btnAll) btnAll.textContent = (syncPaused && aiPaused) ? lblResumeAll : lblPauseAll;
 
         document.getElementById("st-total").textContent = st.total ?? 0;
         document.getElementById("st-gems").textContent = st.hidden_gems ?? 0;

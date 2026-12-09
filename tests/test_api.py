@@ -104,3 +104,15 @@ def test_web_routes_trilingual_and_seo(client: TestClient):
     assert payload["sync"]["state"] == "disabled"
     assert "rate_limit" in payload["sync"]
     assert "next_run_at" in payload["sync"]
+
+    p_sync = client.post("/api/control", json={"target": "sync", "action": "pause"})
+    assert p_sync.status_code == 200
+    assert p_sync.json()["sync"]["paused"] is True
+
+    r_all = client.post("/api/control", json={"target": "all", "action": "resume"})
+    assert r_all.status_code == 200
+    assert r_all.json()["sync"]["paused"] is False
+    assert r_all.json()["ai"]["paused"] is False
+
+    bad = client.post("/api/control", json={"target": "bad", "action": "pause"})
+    assert bad.status_code == 400

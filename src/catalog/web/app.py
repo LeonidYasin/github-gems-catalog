@@ -100,6 +100,12 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
         saved = 0
         avg_sec = float(status.get("batch_avg_seconds") or 8.0)
         for batch_idx in range(1, settings.auto_sync_batches + 1):
+            if status.get("paused"):
+                status["state"] = "paused"
+                status["step_kind"] = "paused"
+                status["current_step"] = "paused"
+                status["next_run_at"] = ""
+                break
             if LAST_RATE_LIMIT["used_pct"] >= settings.api_max_hourly_usage_pct:
                 status["state"] = "quota_cap"
                 status["step_kind"] = "quota_cap"
@@ -142,7 +148,11 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
             if settings.auto_sync_batch_pause_seconds > 0:
                 await asyncio.sleep(settings.auto_sync_batch_pause_seconds)
 
-        if status["state"] != "quota_cap":
+        if status.get("paused"):
+            status["state"] = "paused"
+            status["step_kind"] = "paused"
+            status["current_step"] = "paused"
+        elif status["state"] != "quota_cap":
             status["state"] = "idle"
             status["step_kind"] = "waiting"
             status["current_step"] = "waiting_next_cycle"
@@ -163,9 +173,32 @@ async def _run_sync_once(db: CatalogDB, status: dict[str, Any]) -> None:
         status["rate_limit"] = dict(LAST_RATE_LIMIT)
 
 
-async def _auto_sync_loop(db: CatalogDB, status: dict[str, Any]) -> None:
+async def _wait_or_wake(event: asyncio.Event, timeout: float | None = None) -> None:
+    event.clear()
+    if timeout is None:
+        await event.wait()
+        return
+    try:
+        await asyncio.wait_for(event.wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _auto_sync_loop(
+    db: CatalogDB, status: dict[str, Any], wake_event: asyncio.Event
+) -> None:
     while True:
+        if status.get("paused"):
+            status["state"] = "paused"
+            status["step_kind"] = "paused"
+            status["current_step"] = "paused"
+            status["next_run_at"] = ""
+            await _wait_or_wake(wake_event)
+            continue
+
         await _run_sync_once(db, status)
+        if status.get("paused"):
+            continue
         if status.get("state") == "quota_cap":
             delay = 300
         elif (await db.get_stats())["queue_size"] > 0 or status.get("pending_slots", 0) > 0:
@@ -174,13 +207,21 @@ async def _auto_sync_loop(db: CatalogDB, status: dict[str, Any]) -> None:
             delay = max(30, settings.auto_sync_interval_seconds)
         next_dt = datetime.now(timezone.utc) + timedelta(seconds=delay)
         status["next_run_at"] = next_dt.isoformat()
-        await asyncio.sleep(delay)
+        await _wait_or_wake(wake_event, timeout=delay)
 
 
-async def _ai_analyzer_loop(db: CatalogDB, ai_status: dict[str, Any]) -> None:
+async def _ai_analyzer_loop(
+    db: CatalogDB, ai_status: dict[str, Any], wake_event: asyncio.Event
+) -> None:
     """Continuously enrich repos using local EdgeBridge AI (Gemma 4) when online."""
     while True:
         try:
+            if ai_status.get("paused"):
+                ai_status["state"] = "paused"
+                ai_status["current_repo"] = ""
+                await _wait_or_wake(wake_event)
+                continue
+
             ready, model_id, engine_info = await probe_edgebridge(
                 settings.ai_base_url, settings.ai_api_key, settings.ai_model
             )
@@ -189,7 +230,7 @@ async def _ai_analyzer_loop(db: CatalogDB, ai_status: dict[str, Any]) -> None:
                 ai_status["model"] = ""
                 ai_status["engine"] = ""
                 ai_status["current_repo"] = ""
-                await asyncio.sleep(15)
+                await _wait_or_wake(wake_event, timeout=15)
                 continue
 
             ai_status["model"] = model_id
@@ -198,7 +239,7 @@ async def _ai_analyzer_loop(db: CatalogDB, ai_status: dict[str, Any]) -> None:
             if not repo:
                 ai_status["state"] = "idle"
                 ai_status["current_repo"] = ""
-                await asyncio.sleep(10)
+                await _wait_or_wake(wake_event, timeout=10)
                 continue
 
             ai_status["state"] = "analyzing"
@@ -219,14 +260,14 @@ async def _ai_analyzer_loop(db: CatalogDB, ai_status: dict[str, Any]) -> None:
             ai_status["last_ai_score"] = res.ai_score
             ai_status["last_combined"] = combined
             ai_status["last_error"] = ""
-            await asyncio.sleep(max(0.5, settings.ai_pause_seconds))
+            await _wait_or_wake(wake_event, timeout=max(0.5, settings.ai_pause_seconds))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("AI analyzer error: %s", exc)
             ai_status["state"] = "error"
             ai_status["last_error"] = str(exc)
-            await asyncio.sleep(10)
+            await _wait_or_wake(wake_event, timeout=10)
 
 
 @asynccontextmanager
@@ -234,8 +275,13 @@ async def lifespan(app: Starlette):
     db = CatalogDB(settings.database_path)
     await db.init_db()
     app.state.db = db
+    sync_wake = asyncio.Event()
+    ai_wake = asyncio.Event()
+    app.state.sync_wake = sync_wake
+    app.state.ai_wake = ai_wake
     app.state.sync_status = {
         "enabled": settings.auto_sync_enabled,
+        "paused": False,
         "interval_seconds": settings.auto_sync_interval_seconds,
         "max_hourly_usage_pct": settings.api_max_hourly_usage_pct,
         "state": "idle" if settings.auto_sync_enabled else "disabled",
@@ -259,6 +305,7 @@ async def lifespan(app: Starlette):
     }
     app.state.ai_status = {
         "enabled": settings.ai_enabled,
+        "paused": False,
         "base_url": settings.ai_base_url,
         "state": "offline" if settings.ai_enabled else "disabled",
         "model": "",
@@ -273,9 +320,13 @@ async def lifespan(app: Starlette):
     sync_task: asyncio.Task[None] | None = None
     ai_task: asyncio.Task[None] | None = None
     if settings.auto_sync_enabled:
-        sync_task = asyncio.create_task(_auto_sync_loop(db, app.state.sync_status))
+        sync_task = asyncio.create_task(
+            _auto_sync_loop(db, app.state.sync_status, sync_wake)
+        )
     if settings.ai_enabled:
-        ai_task = asyncio.create_task(_ai_analyzer_loop(db, app.state.ai_status))
+        ai_task = asyncio.create_task(
+            _ai_analyzer_loop(db, app.state.ai_status, ai_wake)
+        )
     try:
         yield
     finally:
@@ -619,6 +670,55 @@ async def api_sync_status(request: Request) -> JSONResponse:
     return JSONResponse({"sync": sync, "ai": ai, "stats": stats})
 
 
+async def api_control(request: Request) -> JSONResponse:
+    """Pause, resume, or trigger immediate cycle for sync and/or Gemma 4 AI analyzer."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    target = str(body.get("target", "")).lower()
+    action = str(body.get("action", "")).lower()
+    if target not in {"sync", "ai", "all"} or action not in {"pause", "resume", "run_now"}:
+        return JSONResponse({"error": "Invalid target or action"}, status_code=400)
+
+    sync = getattr(request.app.state, "sync_status", {})
+    ai = getattr(request.app.state, "ai_status", {})
+    sync_wake: asyncio.Event | None = getattr(request.app.state, "sync_wake", None)
+    ai_wake: asyncio.Event | None = getattr(request.app.state, "ai_wake", None)
+
+    if target in {"sync", "all"}:
+        if action == "pause":
+            sync["paused"] = True
+            if sync.get("state") != "running":
+                sync["state"] = "paused"
+                sync["step_kind"] = "paused"
+                sync["current_step"] = "paused"
+                sync["next_run_at"] = ""
+        else:
+            sync["paused"] = False
+            if sync.get("state") == "paused":
+                sync["state"] = "idle"
+                sync["step_kind"] = "waiting"
+            if sync_wake is not None:
+                sync_wake.set()
+
+    if target in {"ai", "all"}:
+        if action == "pause":
+            ai["paused"] = True
+            if ai.get("state") != "analyzing":
+                ai["state"] = "paused"
+                ai["current_repo"] = ""
+        else:
+            ai["paused"] = False
+            if ai.get("state") == "paused":
+                ai["state"] = "idle"
+            if ai_wake is not None:
+                ai_wake.set()
+
+    return JSONResponse({"ok": True, "sync": sync, "ai": ai})
+
+
 async def backfill_page(request: Request) -> HTMLResponse:
     lang = request.query_params.get("lang")
     cal = await get_db(request).get_backfill_calendar()
@@ -644,6 +744,7 @@ routes = [
     Route("/readme", readme_page, methods=["GET"]),
     Route("/api/repos", api_repos, methods=["GET"]),
     Route("/api/sync-status", api_sync_status, methods=["GET"]),
+    Route("/api/control", api_control, methods=["POST"]),
     Route("/api/backfill-status", api_backfill_status, methods=["GET"]),
     Route("/sitemap.xml", sitemap, methods=["GET"]),
     Route("/robots.txt", robots, methods=["GET"]),
