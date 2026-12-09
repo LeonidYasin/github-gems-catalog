@@ -350,6 +350,7 @@ async def catalog_home(request: Request) -> HTMLResponse:
     max_stars: int | None = None
     has_releases = False
     upstream_abandoned = False
+    ai_only = False
 
     if preset == "gems":
         max_stars = settings.max_stars_gem
@@ -360,6 +361,8 @@ async def catalog_home(request: Request) -> HTMLResponse:
         upstream_abandoned = True
     elif preset == "releases":
         has_releases = True
+    elif preset == "ai_done":
+        ai_only = True
 
     repos, total = await db.search_repositories(
         q=q,
@@ -369,6 +372,7 @@ async def catalog_home(request: Request) -> HTMLResponse:
         language=language,
         topic=topic,
         category=category,
+        ai_only=ai_only,
         has_releases=has_releases,
         upstream_abandoned=upstream_abandoned,
         limit=limit,
@@ -571,6 +575,7 @@ async def api_repos(request: Request) -> JSONResponse:
         language=qp.get("language", ""),
         topic=qp.get("topic", ""),
         category=qp.get("category", ""),
+        ai_only=qp.get("ai_only", "").lower() in {"1", "true", "yes"},
         has_releases=qp.get("has_releases", "").lower() in {"1", "true", "yes"},
         upstream_abandoned=qp.get("upstream_abandoned", "").lower() in {"1", "true", "yes"},
         limit=_int_param(qp.get("limit"), 24, minimum=1, maximum=100),

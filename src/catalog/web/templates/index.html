@@ -217,6 +217,7 @@
   <a class="btn {% if preset == 'forks' %}btn-primary{% endif %}" href="/?preset=forks&q={{ q }}&lang={{ lang }}">{{ t.preset_forks }}</a>
   <a class="btn {% if preset == 'abandoned' %}btn-primary{% endif %}" href="/?preset=abandoned&q={{ q }}&lang={{ lang }}">{{ t.preset_abandoned }}</a>
   <a class="btn {% if preset == 'releases' %}btn-primary{% endif %}" href="/?preset=releases&q={{ q }}&lang={{ lang }}">{{ t.preset_releases }}</a>
+  <a class="btn {% if preset == 'ai_done' %}btn-primary{% endif %}" href="/?preset=ai_done&q={{ q }}&lang={{ lang }}">{{ t.preset_ai_done }}</a>
 </div>
 
 {% if top_topics %}
@@ -236,12 +237,18 @@
         <a href="/r/{{ r.full_name }}?lang={{ lang }}" style="font-weight: 600; word-break: break-word;">{{ r.full_name }}</a>
         <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(r.combined_score or r.quality_score) }}</span>
       </div>
-      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ (r.ai_summary_ru or r.description or r.readme_excerpt) | truncate(240) }}</p>
+      {% if r.ai_summary_ru %}
+      <p style="margin: 8px 0; font-size: 0.9rem; border-left: 2px solid var(--accent); padding-left: 8px;">
+        <span class="muted" style="font-size: 0.78rem;">{{ t.ai_summary_title }}:</span> {{ r.ai_summary_ru }}
+      </p>
+      {% else %}
+      <p class="muted" style="margin: 8px 0; font-size: 0.9rem;">{{ (r.description or r.readme_excerpt) | truncate(240) }}</p>
+      {% endif %}
     </div>
     <div>
       <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
         {% if r.stars <= 50 %}<span class="badge badge-good">{{ t.badge_gem }} · ★{{ r.stars }}</span>{% else %}<span class="badge">★{{ r.stars }}</span>{% endif %}
-        {% if r.ai_score is not none %}<span class="badge badge-accent">Gemma4: {{ "%.1f"|format(r.ai_score) }}/10</span>{% endif %}
+        {% if r.ai_analyzed_at %}<span class="badge badge-good">✓ Gemma 4: {{ "%.1f"|format(r.ai_score or 0) }}/10</span>{% else %}<span class="badge">{{ t.ai_pending_badge }}</span>{% endif %}
         {% if r.ai_category %}<span class="badge">{{ r.ai_category }}</span>{% endif %}
         {% if r.ai_is_spam %}<span class="badge badge-warn">{{ t.ai_spam_badge }}</span>{% endif %}
         {% if r.language %}<span class="badge">{{ r.language }}</span>{% endif %}

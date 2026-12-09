@@ -370,6 +370,7 @@ class CatalogDB:
         language: str = "",
         topic: str = "",
         category: str = "",
+        ai_only: bool = False,
         has_releases: bool = False,
         upstream_abandoned: bool = False,
         limit: int = 24,
@@ -407,6 +408,9 @@ class CatalogDB:
         if category:
             where.append("LOWER(r.ai_category) = LOWER(?)")
             params.append(category.strip())
+
+        if ai_only:
+            where.append("r.ai_analyzed_at != ''")
 
         if has_releases:
             where.append("r.has_releases = 1")

@@ -12,7 +12,7 @@
     <h1 style="margin: 0;">{{ repo.full_name }}</h1>
     <div style="display: flex; gap: 8px; align-items: center;">
       <span class="badge badge-accent">{{ t.score_label }}: {{ "%.1f"|format(repo.combined_score or repo.quality_score) }}/100</span>
-      {% if repo.ai_score is not none %}<span class="badge badge-good">Gemma 4: {{ "%.1f"|format(repo.ai_score) }}/10</span>{% endif %}
+      {% if repo.ai_analyzed_at %}<span class="badge badge-good">✓ Gemma 4: {{ "%.1f"|format(repo.ai_score or 0) }}/10</span>{% else %}<span class="badge">{{ t.ai_pending_badge }}</span>{% endif %}
       <a class="btn btn-primary" href="https://github.com/{{ repo.full_name }}" target="_blank" rel="noopener">{{ t.detail_open_github }} ↗</a>
     </div>
   </div>

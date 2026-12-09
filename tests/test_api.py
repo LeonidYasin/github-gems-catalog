@@ -93,9 +93,10 @@ def test_web_routes_trilingual_and_seo(client: TestClient):
     assert sm.status_code == 200
     assert "<urlset" in sm.text
 
-    api = client.get("/api/repos")
+    api = client.get("/api/repos?ai_only=true")
     assert api.status_code == 200
     assert api.json()["total"] == 0
+    assert client.get("/?preset=ai_done").status_code == 200
 
     sync_st = client.get("/api/sync-status")
     assert sync_st.status_code == 200
